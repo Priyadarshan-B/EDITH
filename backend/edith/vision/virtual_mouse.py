@@ -86,6 +86,13 @@ class Win32MouseDriver:
         ay = int(ny * 65535)
         self._send(ax, ay, 0, MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE)
 
+    def move_delta(self, dx: float, dy: float):
+        """Relative cursor movement for mobile remote trackpad gestures."""
+        ix = int(round(dx * self._sensitivity))
+        iy = int(round(dy * self._sensitivity))
+        if ix != 0 or iy != 0:
+            self._send(ix, iy, 0, MOUSEEVENTF_MOVE)
+
     def left_down(self):
         self._send(0, 0, 0, MOUSEEVENTF_LEFTDOWN)
 
@@ -131,13 +138,16 @@ class VirtualMouseController:
         self._current_gesture = "idle"
         self._last_error: Optional[str] = None
         self._is_dragging = False
+        self._camera_thread: Optional[threading.Thread] = None
+        self._camera_stop_event = threading.Event()
+        self._camera_active = False
 
     def status(self) -> Dict[str, Any]:
         with self._lock:
             return {
                 "enabled": self._enabled,
                 "running": self._enabled,
-                "engine": "mediapipe-js-win32",
+                "engine": "python-cv-win32" if self._camera_active else "remote-trackpad-win32",
                 "camera_index": self._camera_index,
                 "sensitivity": self._sensitivity,
                 "smoothing": self._smoothing,
@@ -146,7 +156,7 @@ class VirtualMouseController:
                 "drag_enabled": self._drag_enabled,
                 "mirror": self._mirror,
                 "gesture": self._current_gesture,
-                "preview_available": self._enabled,
+                "preview_available": self._camera_active,
                 "last_error": self._last_error,
             }
 
@@ -157,23 +167,93 @@ class VirtualMouseController:
                 self._sensitivity = max(0.5, min(2.5, sensitivity))
             self._last_error = None
             self._enabled = True
-            self._current_gesture = "initializing"
-        logger.info("Hybrid Virtual Mouse enabled (MediaPipe JS + Win32 SendInput).")
+            self._current_gesture = "ready"
+        self._start_camera_worker_if_available()
+        logger.info("Virtual Mouse enabled (Python Camera / Remote Trackpad + Win32 SendInput).")
         return self.status()
 
     def stop(self) -> Dict[str, Any]:
+        self._camera_stop_event.set()
         with self._lock:
             was_dragging = self._is_dragging
             self._is_dragging = False
             self._enabled = False
+            self._camera_active = False
             self._current_gesture = "idle"
         if was_dragging:
             try:
                 self._driver.left_up()
             except Exception:
                 pass
-        logger.info("Hybrid Virtual Mouse disabled.")
+        logger.info("Virtual Mouse disabled.")
         return self.status()
+
+    def _start_camera_worker_if_available(self):
+        """Starts optional Python OpenCV + MediaPipe camera tracker if packages are installed."""
+        if self._camera_thread and self._camera_thread.is_alive():
+            return
+        try:
+            import cv2  # type: ignore
+            import mediapipe as mp  # type: ignore
+        except ImportError:
+            # Remote trackpad / gesture events over WS/REST remain active even without cv2/mediapipe
+            return
+
+        self._camera_stop_event.clear()
+
+        def _worker():
+            cap = None
+            try:
+                cap = cv2.VideoCapture(self._camera_index)
+                if not cap.isOpened():
+                    with self._lock:
+                        self._last_error = f"Camera index {self._camera_index} unavailable; remote trackpad active."
+                    return
+                mp_hands = mp.solutions.hands
+                with self._lock:
+                    self._camera_active = True
+                    self._current_gesture = "tracking"
+                prev_nx, prev_ny = 0.5, 0.5
+                with mp_hands.Hands(max_num_hands=1, min_detection_confidence=0.65, min_tracking_confidence=0.65) as hands:
+                    while not self._camera_stop_event.is_set():
+                        ok, frame = cap.read()
+                        if not ok:
+                            time.sleep(0.03)
+                            continue
+                        if self._mirror:
+                            frame = cv2.flip(frame, 1)
+                        rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+                        res = hands.process(rgb)
+                        if res.multi_hand_landmarks:
+                            lm = res.multi_hand_landmarks[0].landmark
+                            ix, iy = lm[8].x, lm[8].y
+                            tx, ty = lm[4].x, lm[4].y
+                            alpha = max(0.1, min(0.9, self._smoothing))
+                            nx = prev_nx + (ix - prev_nx) * (1.0 - alpha)
+                            ny = prev_ny + (iy - prev_ny) * (1.0 - alpha)
+                            prev_nx, prev_ny = nx, ny
+                            self._driver.move_normalized(nx, ny)
+                            dist = ((ix - tx) ** 2 + (iy - ty) ** 2) ** 0.5
+                            if dist < 0.045:
+                                with self._lock:
+                                    self._current_gesture = "pinch_click"
+                                self._driver.left_click()
+                                time.sleep(0.18)
+                            else:
+                                with self._lock:
+                                    self._current_gesture = "pointer"
+                        time.sleep(0.015)
+            except Exception as exc:
+                with self._lock:
+                    self._last_error = str(exc)
+            finally:
+                with self._lock:
+                    self._camera_active = False
+                if cap is not None:
+                    cap.release()
+
+        self._camera_thread = threading.Thread(target=_worker, daemon=True, name="edith-virtual-mouse-cam")
+        self._camera_thread.start()
 
     def update_config(
         self,
@@ -222,6 +302,10 @@ class VirtualMouseController:
             nx = float(payload.get("nx", 0.5))
             ny = float(payload.get("ny", 0.5))
             self._driver.move_normalized(nx, ny)
+        elif action == "move_delta":
+            dx = float(payload.get("dx", 0.0))
+            dy = float(payload.get("dy", 0.0))
+            self._driver.move_delta(dx, dy)
         elif action == "left_click":
             self._driver.left_click()
         elif action == "double_click":

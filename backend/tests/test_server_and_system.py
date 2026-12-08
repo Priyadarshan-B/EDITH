@@ -127,4 +127,22 @@ def test_system_logs_table_in_db(client):
     assert "system_logs" in table_names
 
 
+def test_dashboard_overview_and_trace_endpoints(client):
+    """Verify aggregated dashboard overview and reasoning trace endpoints."""
+    for range_val in ("today", "7d", "30d"):
+        res = client.get(f"/api/v1/dashboard/overview?range={range_val}")
+        assert res.status_code == 200
+        body = res.json()
+        assert body["range"] == range_val
+        assert "active_core" in body
+        assert "subsystems" in body
+        assert "usage" in body and len(body["usage"]["series"]) > 0
+        assert "agent_health" in body
+        assert "memory_snapshot" in body
+
+    trace_res = client.get("/api/v1/dashboard/trace?limit=10")
+    assert trace_res.status_code == 200
+    assert isinstance(trace_res.json(), list)
+
+
 

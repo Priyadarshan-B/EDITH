@@ -10,6 +10,7 @@ from pathlib import Path
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request, HTTPException, status
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from loguru import logger
@@ -29,6 +30,7 @@ from edith.api.v1.vision import router as vision_router
 from edith.api.v1.antigravity import router as antigravity_router
 from edith.api.v1.workspaces import router as workspaces_router
 from edith.api.v1.mcp import router as mcp_router
+from edith.api.v1.dashboard import router as dashboard_router
 from edith.api.websocket import router as ws_router
 from edith.productivity.scheduler import edith_scheduler
 from edith.vision.virtual_mouse import virtual_mouse
@@ -107,6 +109,9 @@ def create_app() -> FastAPI:
         lifespan=lifespan,
     )
 
+    # GZip compression for fast LAN & mobile payload transfer
+    app.add_middleware(GZipMiddleware, minimum_size=1024)
+
     # CORS configuration
     app.add_middleware(
         CORSMiddleware,
@@ -157,6 +162,7 @@ def create_app() -> FastAPI:
     app.include_router(antigravity_router, prefix="/api/v1")
     app.include_router(workspaces_router, prefix="/api/v1")
     app.include_router(mcp_router, prefix="/api/v1")
+    app.include_router(dashboard_router, prefix="/api/v1")
     app.include_router(ws_router)
 
     # Serve built React Web App (frontend/dist) if available

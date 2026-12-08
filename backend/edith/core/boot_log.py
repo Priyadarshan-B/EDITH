@@ -22,6 +22,10 @@ def set_voice_ready(ready: bool = True):
     _boot_state["voice_ready"] = ready
 
 
+def is_voice_ready() -> bool:
+    return bool(_boot_state.get("voice_ready", False))
+
+
 def append_boot_log(line: str):
     try:
         BOOT_LOG_PATH.parent.mkdir(parents=True, exist_ok=True)

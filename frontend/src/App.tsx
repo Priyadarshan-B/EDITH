@@ -1,217 +1,357 @@
-import React, { useEffect, useRef, useState } from "react";
-import { MainHUD } from "./layouts/MainHUD";
-import { SpotlightOverlay } from "./layouts/SpotlightOverlay";
-import { BootLoader } from "./components/hud/BootLoader";
-import { api } from "./api/client";
-import { wsClient } from "./api/ws";
-import { useSystemStore } from "./stores/systemStore";
-import { useVoiceStore } from "./stores/voiceStore";
-import { useChatStore } from "./stores/chatStore";
-import { speakText } from "./utils/speech";
-import { WindowMode } from "./types";
+import React, {useCallback, useEffect, useState} from 'react';
+import {
+  Modal,
+  Pressable,
+  SafeAreaView,
+  StatusBar,
+  StyleSheet,
+  View,
+} from 'react-native';
+import {GestureHandlerRootView} from 'react-native-gesture-handler';
+import {SafeAreaProvider} from 'react-native-safe-area-context';
+import {QueryClientProvider, useQuery} from '@tanstack/react-query';
+import {X} from 'lucide-react-native';
 
-export const App: React.FC = () => {
-  const [windowMode, setWindowMode] = useState<WindowMode>("main");
+import {Colors} from './theme/tokens';
+import {useResponsiveLayout} from './theme/styles';
+import {NavSection, PendingActionItem} from './types';
+import {hydrateStorage} from './storage/kv';
+import {api} from './api/client';
+import {wsClient} from './api/ws';
+import {queryClient, queryKeys} from './api/queryClient';
+import {useSystemStore} from './stores/systemStore';
+import {useVoiceStore} from './stores/voiceStore';
+import {useChatStore} from './stores/chatStore';
+import {useTraceStore} from './stores/traceStore';
+
+import {TopNavBar} from './components/layout/TopNavBar';
+import {RightInspectorPanel} from './components/layout/RightInspectorPanel';
+import {BootLoader} from './components/layout/BootLoader';
+import {ActionConfirmationModal} from './components/modals/ActionConfirmationModal';
+import {ServerConnectionModal} from './components/modals/ServerConnectionModal';
+
+import {DashboardScreen} from './screens/DashboardScreen';
+import {ChatAgentsScreen} from './screens/ChatAgentsScreen';
+import {BuilderScreen} from './screens/BuilderScreen';
+import {ConsumptionScreen} from './screens/ConsumptionScreen';
+
+const AppShell: React.FC = () => {
+  const {showRightRailInline} = useResponsiveLayout();
+  const [hydrated, setHydrated] = useState(false);
   const [isBooting, setIsBooting] = useState(true);
   const [bootBackendReady, setBootBackendReady] = useState(false);
-  const [bootBriefingReady, setBootBriefingReady] = useState(false);
-  const startupBriefingRef = useRef<string | null>(null);
-  const greetedRef = useRef(false);
-  const { setConnected, updateTelemetry, setHardwareInfo } = useSystemStore();
-  const { setState, setAudioLevel, setLastTranscript } = useVoiceStore();
-  const { addMessage, appendStreamToken, finishStreaming, activeConversationId, setActiveConversationId, activeModel } = useChatStore();
+  const [activeSection, setActiveSection] = useState<NavSection>('dashboard');
+  const [inspectorOpenMobile, setInspectorOpenMobile] = useState(false);
+  const [serverModalOpen, setServerModalOpen] = useState(false);
+  const [pendingAction, setPendingAction] = useState<PendingActionItem | null>(
+    null,
+  );
 
-  useEffect(() => {
-    // Detect window type from URL query param (?window=spotlight)
-    const params = new URLSearchParams(window.location.search);
-    const mode = params.get("window") as WindowMode;
-    if (mode === "spotlight") {
-      setWindowMode("spotlight");
-    }
-
-    // Initialize Backend API probes & startup Boss briefing (retries smoothly while backend boots in parallel)
-    let cancelled = false;
-    let attempt = 0;
-    const initBackend = async () => {
-      if (cancelled) return;
-      try {
-        const health = await api.checkHealth();
-        if (cancelled) return;
-        const detectedActiveModel = health.models.active_model || health.models.routing_model;
-        setHardwareInfo(health.hardware, detectedActiveModel);
-        useChatStore.getState().setActiveModel(detectedActiveModel);
-        await useVoiceStore.getState().syncFromBackend();
-        setConnected(true);
-        setBootBackendReady(true);
-
-        try {
-          const briefing = await api.getDailyBriefing();
-          startupBriefingRef.current = briefing.spoken_summary;
-        } catch {
-          const hr = new Date().getHours();
-          const tod = hr < 12 ? "Good morning" : hr < 17 ? "Good afternoon" : "Good evening";
-          startupBriefingRef.current = `${tod}, Boss. All EDITH systems are online and standing by.`;
-        } finally {
-          setBootBriefingReady(true);
-        }
-      } catch (e) {
-        attempt += 1;
-        setConnected(false);
-        if (attempt < 35 && !cancelled) {
-          setTimeout(initBackend, 600);
-        } else if (!cancelled) {
-          console.warn("Backend not yet reachable on startup:", e);
-          setBootBackendReady(true);
-          setBootBriefingReady(true);
-        }
-      }
-    };
-
-    initBackend();
-
-    // 1. Connection lifecycle
-    wsClient.on("CONNECTION_STATUS", (payload) => {
-      setConnected(payload.connected);
-      if (payload.connected) {
-        initBackend();
-      }
-    });
-
-    // 2. Real-time telemetry
-    wsClient.on("TELEMETRY", (payload) => {
-      updateTelemetry(payload);
-    });
-
-    // 3. Voice Subsystem events from decoupled worker
-    wsClient.on("VOICE_STATE_CHANGED", (payload) => {
-      if (payload?.state) {
-        setState(payload.state);
-      }
-    });
-
-    wsClient.on("AUDIO_LEVEL", (payload) => {
-      if (typeof payload?.level === "number") {
-        setAudioLevel(payload.level);
-      }
-    });
-
-    wsClient.on("WAKE_WORD_DETECTED", () => {
-      setState("listening");
-    });
-
-    wsClient.on("USER_SPEECH_FINAL", async (payload) => {
-      const speechText = payload?.text;
-      if (!speechText) return;
-
-      setLastTranscript(speechText);
-      setState("processing");
-
-      // Post speech to chat store
-      addMessage({
-        role: "user",
-        content: speechText,
-      });
-
-      // Prepare assistant placeholder
-      addMessage({
-        role: "assistant",
-        content: "",
-        modelUsed: activeModel,
-        isStreaming: true,
-      });
-
-      let completeAnswer = "";
-
-      await api.streamChat(
-        [{ role: "user", content: speechText }],
-        activeConversationId,
-        (convId) => {
-          if (!activeConversationId) {
-            setActiveConversationId(convId);
-          }
-        },
-        (token) => {
-          completeAnswer += token;
-          appendStreamToken(token);
-        },
-        () => {
-          finishStreaming();
-          if (completeAnswer.trim()) {
-            if (useVoiceStore.getState().ttsEnabled) {
-              speakText(completeAnswer);
-            }
-            wsClient.send("SYNTHESIZE_AND_PLAY", { text: completeAnswer.slice(0, 300) });
-          }
-        },
-        (err) => {
-          appendStreamToken(`\n[Streaming Error: ${err}]`);
-          finishStreaming();
-          setState("idle");
-        }
-      );
-    });
-
-    wsClient.connect();
-
-    return () => {
-      cancelled = true;
-      wsClient.close();
-    };
-  }, [
+  const {
+    isConnected,
+    operatorName,
     setConnected,
     updateTelemetry,
     setHardwareInfo,
-    setState,
-    setAudioLevel,
-    setLastTranscript,
+    setOperatorProfile,
+  } = useSystemStore();
+  const {setState, setAudioLevel, setLastTranscript, hydratePreferences, syncFromBackend} =
+    useVoiceStore();
+  const {
     addMessage,
     appendStreamToken,
     finishStreaming,
     activeConversationId,
     setActiveConversationId,
     activeModel,
+    setActiveModel,
+    clearMessages,
+  } = useChatStore();
+  const {events: liveTrace, pushEvent} = useTraceStore();
+
+  const {data: overview} = useQuery({
+    queryKey: queryKeys.dashboard('today'),
+    queryFn: () => api.getDashboardOverview('today'),
+    enabled: hydrated && !isBooting && isConnected,
+    refetchInterval: 20_000,
+  });
+
+  const probeBackend = useCallback(async () => {
+    try {
+      const health = await api.checkHealth();
+      const detected =
+        health.models.active_model || health.models.routing_model;
+      setHardwareInfo(health.hardware, detected);
+      setActiveModel(detected);
+      setConnected(true);
+      setBootBackendReady(true);
+      syncFromBackend();
+      api
+        .getOperatorProfile()
+        .then(prof => {
+          if (prof?.name) setOperatorProfile(prof.name, prof.title);
+        })
+        .catch(() => {});
+    } catch {
+      setConnected(false);
+    }
+  }, [setHardwareInfo, setActiveModel, setConnected, syncFromBackend, setOperatorProfile]);
+
+  useEffect(() => {
+    let mounted = true;
+    hydrateStorage().then(() => {
+      if (!mounted) return;
+      hydratePreferences();
+      setHydrated(true);
+      probeBackend();
+      wsClient.connect();
+    });
+
+    // Retry health probe briefly during startup
+    const bootProbeTimer = setInterval(() => {
+      if (!useSystemStore.getState().isConnected) {
+        probeBackend();
+      }
+    }, 1500);
+
+    const unsubs = [
+      wsClient.on('CONNECTION_STATUS', payload => {
+        setConnected(Boolean(payload?.connected));
+        if (payload?.connected) {
+          probeBackend();
+        }
+      }),
+      wsClient.on('TELEMETRY', payload => {
+        if (payload) updateTelemetry(payload);
+      }),
+      wsClient.on('VOICE_STATE_CHANGED', payload => {
+        if (payload?.state) setState(payload.state);
+      }),
+      wsClient.on('AUDIO_LEVEL', payload => {
+        if (typeof payload?.level === 'number') setAudioLevel(payload.level);
+      }),
+      wsClient.on('WAKE_WORD_DETECTED', () => {
+        setState('listening');
+      }),
+      wsClient.on('ACTION_REQUIRED', payload => {
+        if (payload?.action_id) {
+          setPendingAction(payload as PendingActionItem);
+        }
+      }),
+      wsClient.on('REASONING_TRACE', payload => {
+        if (payload?.title) {
+          pushEvent(payload);
+        }
+      }),
+      wsClient.on('USER_SPEECH_FINAL', payload => {
+        const text = payload?.text;
+        if (!text) return;
+        setLastTranscript(text);
+        setState('processing');
+        addMessage({role: 'user', content: text});
+        addMessage({
+          role: 'assistant',
+          content: '',
+          modelUsed: activeModel,
+          isStreaming: true,
+        });
+        api.streamChat(
+          [{role: 'user', content: text}],
+          activeConversationId,
+          convId => {
+            if (convId && !activeConversationId) {
+              setActiveConversationId(convId);
+            }
+          },
+          token => appendStreamToken(token),
+          () => {
+            finishStreaming();
+            setState('idle');
+            queryClient.invalidateQueries({queryKey: queryKeys.conversations});
+          },
+          err => {
+            appendStreamToken(`\n[Voice Error: ${err}]`);
+            finishStreaming();
+            setState('idle');
+          },
+        );
+      }),
+    ];
+
+    return () => {
+      mounted = false;
+      clearInterval(bootProbeTimer);
+      unsubs.forEach(u => u());
+      wsClient.close();
+    };
+  }, [
+    probeBackend,
+    setConnected,
+    updateTelemetry,
+    setState,
+    setAudioLevel,
+    pushEvent,
+    setLastTranscript,
+    addMessage,
+    activeModel,
+    activeConversationId,
+    setActiveConversationId,
+    appendStreamToken,
+    finishStreaming,
+    hydratePreferences,
   ]);
 
-  const handleBootFinished = () => {
-    setIsBooting(false);
-    if (!greetedRef.current && startupBriefingRef.current && useVoiceStore.getState().ttsEnabled) {
-      greetedRef.current = true;
-      const summary = startupBriefingRef.current;
-      speakText(summary, undefined, undefined, undefined, { summarize: false });
+  if (!hydrated) {
+    return <View style={styles.loadingBlank} />;
+  }
 
-      // If browser/WebView blocks initial autoplay before user gesture, unlock on first click/key
-      const unlock = () => {
-        if (useVoiceStore.getState().state !== "speaking" && useVoiceStore.getState().ttsEnabled) {
-          speakText(summary, undefined, undefined, undefined, { summarize: false });
-        }
-        window.removeEventListener("pointerdown", unlock);
-        window.removeEventListener("keydown", unlock);
-      };
-      window.addEventListener("pointerdown", unlock, { once: true });
-      window.addEventListener("keydown", unlock, { once: true });
-      setTimeout(() => {
-        window.removeEventListener("pointerdown", unlock);
-        window.removeEventListener("keydown", unlock);
-      }, 8000);
-    }
-  };
-
-  if (windowMode === "spotlight") {
-    return <SpotlightOverlay />;
+  if (isBooting) {
+    return (
+      <>
+        <StatusBar barStyle="light-content" backgroundColor={Colors.bgBase} />
+        <BootLoader
+          backendReady={bootBackendReady}
+          onComplete={() => setIsBooting(false)}
+          onOpenServerSettings={() => setServerModalOpen(true)}
+        />
+        <ServerConnectionModal
+          visible={serverModalOpen}
+          onClose={() => setServerModalOpen(false)}
+          onSaved={probeBackend}
+        />
+      </>
+    );
   }
 
   return (
-    <>
-      {isBooting && (
-        <BootLoader
-          backendReady={bootBackendReady}
-          briefingReady={bootBriefingReady}
-          onFinished={handleBootFinished}
-        />
+    <SafeAreaView style={styles.safeArea}>
+      <StatusBar barStyle="light-content" backgroundColor={Colors.bgBase} />
+
+      <TopNavBar
+        activeSection={activeSection}
+        onSelectSection={setActiveSection}
+        onNewChat={() => {
+          clearMessages();
+          setActiveSection('agents');
+        }}
+        onOpenServerSettings={() => setServerModalOpen(true)}
+        onToggleInspector={() => setInspectorOpenMobile(true)}
+        isConnected={isConnected}
+        operatorName={operatorName}
+      />
+
+      <View style={styles.workspace}>
+        <View style={styles.mainPane}>
+          {activeSection === 'dashboard' && (
+            <DashboardScreen onNavigate={setActiveSection} />
+          )}
+          {activeSection === 'agents' && <ChatAgentsScreen />}
+          {activeSection === 'builder' && <BuilderScreen />}
+          {activeSection === 'consumption' && <ConsumptionScreen />}
+        </View>
+
+        {showRightRailInline && (
+          <RightInspectorPanel
+            overview={overview}
+            liveTrace={liveTrace}
+            onNavigateMemory={() => setActiveSection('consumption')}
+          />
+        )}
+      </View>
+
+      {/* Mobile Inspector Slide-over Modal */}
+      {!showRightRailInline && (
+        <Modal
+          visible={inspectorOpenMobile}
+          transparent
+          animationType="slide"
+          onRequestClose={() => setInspectorOpenMobile(false)}>
+          <View style={styles.mobileSheetOverlay}>
+            <View style={styles.mobileSheet}>
+              <Pressable
+                onPress={() => setInspectorOpenMobile(false)}
+                style={styles.mobileSheetClose}>
+                <X size={18} color={Colors.textPrimary} />
+              </Pressable>
+              <RightInspectorPanel
+                overview={overview}
+                liveTrace={liveTrace}
+                panelWidth={320}
+                onNavigateMemory={() => {
+                  setInspectorOpenMobile(false);
+                  setActiveSection('consumption');
+                }}
+              />
+            </View>
+          </View>
+        </Modal>
       )}
-      <MainHUD />
-    </>
+
+      <ActionConfirmationModal
+        action={pendingAction}
+        onDismiss={() => setPendingAction(null)}
+        onResolved={() => {
+          setPendingAction(null);
+          queryClient.invalidateQueries({queryKey: queryKeys.auditLogs});
+          queryClient.invalidateQueries({queryKey: queryKeys.dashboard('today')});
+        }}
+      />
+
+      <ServerConnectionModal
+        visible={serverModalOpen}
+        onClose={() => setServerModalOpen(false)}
+        onSaved={probeBackend}
+      />
+    </SafeAreaView>
   );
 };
 
-export default App;
+export default function App() {
+  return (
+    <GestureHandlerRootView style={styles.flex1}>
+      <SafeAreaProvider>
+        <QueryClientProvider client={queryClient}>
+          <AppShell />
+        </QueryClientProvider>
+      </SafeAreaProvider>
+    </GestureHandlerRootView>
+  );
+}
+
+const styles = StyleSheet.create({
+  flex1: {
+    flex: 1,
+  },
+  loadingBlank: {
+    flex: 1,
+    backgroundColor: Colors.bgBase,
+  },
+  safeArea: {
+    flex: 1,
+    backgroundColor: Colors.bgBase,
+  },
+  workspace: {
+    flex: 1,
+    flexDirection: 'row',
+  },
+  mainPane: {
+    flex: 1,
+  },
+  mobileSheetOverlay: {
+    flex: 1,
+    backgroundColor: Colors.bgOverlay,
+    alignItems: 'flex-end',
+  },
+  mobileSheet: {
+    flex: 1,
+    width: 320,
+    backgroundColor: Colors.bgElevated,
+  },
+  mobileSheetClose: {
+    position: 'absolute',
+    top: 12,
+    right: 12,
+    zIndex: 10,
+    padding: 6,
+  },
+});

@@ -1,5 +1,45 @@
 [
   {
+    "id": "pat_1796720000250",
+    "prompt": "Execute system status check.",
+    "intent_or_tool": "world_knowledge",
+    "source_mode": "online_cloud",
+    "model_used": "mock-edith",
+    "learned_summary": "Protocol verified. EDITH is standing by.",
+    "confidence": 0.9,
+    "timestamp": "2026-12-08 02:23:20 PM"
+  },
+  {
+    "id": "pat_1796718736719",
+    "prompt": "Execute system status check.",
+    "intent_or_tool": "world_knowledge",
+    "source_mode": "online_cloud",
+    "model_used": "mock-edith",
+    "learned_summary": "Protocol verified. EDITH is standing by.",
+    "confidence": 0.9,
+    "timestamp": "2026-12-08 02:02:16 PM"
+  },
+  {
+    "id": "pat_1796718675236",
+    "prompt": "Execute system status check.",
+    "intent_or_tool": "world_knowledge",
+    "source_mode": "online_cloud",
+    "model_used": "mock-edith",
+    "learned_summary": "Protocol verified. EDITH is standing by.",
+    "confidence": 0.9,
+    "timestamp": "2026-12-08 02:01:15 PM"
+  },
+  {
+    "id": "pat_1796718397032",
+    "prompt": "Execute system status check.",
+    "intent_or_tool": "world_knowledge",
+    "source_mode": "online_cloud",
+    "model_used": "mock-edith",
+    "learned_summary": "Protocol verified. EDITH is standing by.",
+    "confidence": 0.9,
+    "timestamp": "2026-12-08 01:56:37 PM"
+  },
+  {
     "id": "pat_1795688257629",
     "prompt": "What events are on my Google Calendar today?",
     "intent_or_tool": "assistant_chat",

@@ -31,10 +31,19 @@ class Conversation(Base):
     id = Column(String(36), primary_key=True, default=generate_uuid)
     title = Column(String(255), nullable=False, default="New Conversation")
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+
+    __table_args__ = (
+        Index("idx_syslogs_created_level", "created_at", "level"),
+        Index("idx_syslogs_category", "category"),
+    )
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
     is_archived = Column(Boolean, default=False, nullable=False)
 
     messages = relationship("Message", back_populates="conversation", cascade="all, delete-orphan")
+
+    __table_args__ = (
+        Index("idx_conversations_archived_updated", "is_archived", "updated_at"),
+    )
 
 
 class Message(Base):
@@ -47,6 +56,11 @@ class Message(Base):
     model_used = Column(String(100), nullable=True)
     tokens_used = Column(Integer, default=0, nullable=False)
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+
+    __table_args__ = (
+        Index("idx_syslogs_created_level", "created_at", "level"),
+        Index("idx_syslogs_category", "category"),
+    )
 
     conversation = relationship("Conversation", back_populates="messages")
 
@@ -65,9 +79,18 @@ class Task(Base):
     priority = Column(String(20), default="medium", nullable=False)  # low, medium, high, critical
     due_date = Column(DateTime, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+
+    __table_args__ = (
+        Index("idx_syslogs_created_level", "created_at", "level"),
+        Index("idx_syslogs_category", "category"),
+    )
     completed_at = Column(DateTime, nullable=True)
 
     reminders = relationship("Reminder", back_populates="task", cascade="all, delete-orphan")
+
+    __table_args__ = (
+        Index("idx_tasks_status_priority_due", "status", "priority", "due_date"),
+    )
 
 
 class Reminder(Base):
@@ -81,7 +104,16 @@ class Reminder(Base):
     is_acknowledged = Column(Boolean, default=False, nullable=False)
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
 
+    __table_args__ = (
+        Index("idx_syslogs_created_level", "created_at", "level"),
+        Index("idx_syslogs_category", "category"),
+    )
+
     task = relationship("Task", back_populates="reminders")
+
+    __table_args__ = (
+        Index("idx_reminders_ack_trigger", "is_acknowledged", "trigger_at"),
+    )
 
 
 class UserFact(Base):
@@ -92,7 +124,16 @@ class UserFact(Base):
     fact_content = Column(Text, nullable=False)
     confidence_score = Column(Float, default=1.0, nullable=False)
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+
+    __table_args__ = (
+        Index("idx_syslogs_created_level", "created_at", "level"),
+        Index("idx_syslogs_category", "category"),
+    )
     last_verified = Column(DateTime, default=datetime.utcnow, nullable=False)
+
+    __table_args__ = (
+        Index("idx_user_facts_category_created", "category", "created_at"),
+    )
 
 
 class SecurityAuditLog(Base):
@@ -106,6 +147,11 @@ class SecurityAuditLog(Base):
     status = Column(String(30), nullable=False)  # success, failed, rejected
     executed_at = Column(DateTime, default=datetime.utcnow, nullable=False)
 
+    __table_args__ = (
+        Index("idx_audit_executed_at", "executed_at"),
+        Index("idx_audit_status_tier", "status", "risk_tier"),
+    )
+
 
 class SystemLog(Base):
     __tablename__ = "system_logs"
@@ -117,6 +163,11 @@ class SystemLog(Base):
     message = Column(Text, nullable=False)
     details = Column(Text, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+
+    __table_args__ = (
+        Index("idx_syslogs_created_level", "created_at", "level"),
+        Index("idx_syslogs_category", "category"),
+    )
 
     __table_args__ = (
         Index("idx_system_logs_level_created", "level", "created_at"),

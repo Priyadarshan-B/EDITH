@@ -1,5 +1,33 @@
 [
   {
+    "id": "log_1796720000293",
+    "title": "Distilled Online Knowledge (mock-edith)",
+    "details": "Learned from query 'Execute system status check....' to enrich future offline responses.",
+    "category": "synced",
+    "timestamp": "2026-12-08 02:23 PM"
+  },
+  {
+    "id": "log_1796718736738",
+    "title": "Distilled Online Knowledge (mock-edith)",
+    "details": "Learned from query 'Execute system status check....' to enrich future offline responses.",
+    "category": "synced",
+    "timestamp": "2026-12-08 02:02 PM"
+  },
+  {
+    "id": "log_1796718675267",
+    "title": "Distilled Online Knowledge (mock-edith)",
+    "details": "Learned from query 'Execute system status check....' to enrich future offline responses.",
+    "category": "synced",
+    "timestamp": "2026-12-08 02:01 PM"
+  },
+  {
+    "id": "log_1796718397054",
+    "title": "Distilled Online Knowledge (mock-edith)",
+    "details": "Learned from query 'Execute system status check....' to enrich future offline responses.",
+    "category": "synced",
+    "timestamp": "2026-12-08 01:56 PM"
+  },
+  {
     "id": "log_1795687727692",
     "title": "Learned Command Pattern (manage_tasks)",
     "details": "Captured command 'What are my plans' for faster local intent routing.",

@@ -1,5 +1,5 @@
-import { create } from "zustand";
-import { DetailedTelemetry, HardwareInfo, SystemTelemetry } from "../types";
+import {create} from 'zustand';
+import {DetailedTelemetry, HardwareInfo, SystemTelemetry} from '../types';
 
 interface SystemState {
   isConnected: boolean;
@@ -20,7 +20,7 @@ interface SystemState {
   setHardwareInfo: (info: HardwareInfo, activeModel: string) => void;
 }
 
-export const useSystemStore = create<SystemState>((set) => ({
+export const useSystemStore = create<SystemState>(set => ({
   isConnected: false,
   cpuPercent: 0,
   ramPercent: 0,
@@ -28,25 +28,25 @@ export const useSystemStore = create<SystemState>((set) => ({
   ramTotalGb: 16,
   detailed: null,
   hardware: null,
-  activeModel: "gemma4:e2b",
-  hardwareMode: "auto (cpu)",
-  operatorName: "BOSS",
-  operatorTitle: "Boss",
-  setConnected: (connected) => set({ isConnected: connected }),
-  setOperatorProfile: (name, title) => set({ operatorName: name.toUpperCase(), operatorTitle: title }),
-  updateTelemetry: (data) =>
+  activeModel: 'gemma4:e2b',
+  hardwareMode: 'auto (cpu)',
+  operatorName: 'BOSS',
+  operatorTitle: 'Boss',
+  setConnected: isConnected => set({isConnected}),
+  setOperatorProfile: (name, title) =>
+    set({operatorName: name.toUpperCase(), operatorTitle: title}),
+  updateTelemetry: data =>
     set({
       cpuPercent: data.cpu_percent,
       ramPercent: data.ram_percent,
       ramUsedGb: data.ram_used_gb,
       ramTotalGb: data.ram_total_gb,
     }),
-  setDetailedTelemetry: (detailed) => set({ detailed }),
+  setDetailedTelemetry: detailed => set({detailed}),
   setHardwareInfo: (hardware, activeModel) =>
     set({
       hardware,
       activeModel,
-      hardwareMode: hardware.has_cuda ? `CUDA (${hardware.device_name})` : "CPU (int8)",
+      hardwareMode: hardware.has_cuda ? `CUDA (${hardware.device_name})` : 'CPU (int8)',
     }),
 }));
-

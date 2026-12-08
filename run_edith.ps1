@@ -1,16 +1,16 @@
 param(
-    [switch]$Web,
-    [switch]$Release,
+    [switch]$Windows,
+    [switch]$Android,
+    [switch]$MetroOnly,
     [switch]$NoReload
 )
 
 # EDITH One-Click Launcher (PowerShell)
-# Launches Backend (with Hot Reload), Voice Worker, Tauri Desktop App (with Vite HMR),
-# and exposes Mobile PWA/Hot-Reload URL on your local Wi-Fi.
+# Launches Python Backend, Voice Worker, and React Native Metro / Windows / Android client.
 
 Write-Host "==========================================================" -ForegroundColor Cyan
 Write-Host "      E.D.I.T.H. - Even Dead, I'm The Hero" -ForegroundColor Cyan
-Write-Host "  Desktop + Mobile One-Click Launcher | Hot Reload Enabled" -ForegroundColor Cyan
+Write-Host "  React Native Desktop + Mobile Launcher" -ForegroundColor Cyan
 Write-Host "==========================================================" -ForegroundColor Cyan
 
 if (-not $env:EDITH_USER_NAME) {
@@ -24,6 +24,7 @@ Write-Host "Operator Active: $env:EDITH_USER_NAME ($env:EDITH_USER_TITLE)" -Fore
 $ROOT_DIR = $PSScriptRoot
 $VENV_PYTHON = Join-Path $ROOT_DIR ".venv\Scripts\python.exe"
 $BACKEND_PORT = 18425
+$METRO_PORT = 8081
 $BOOT_LOG = Join-Path $ROOT_DIR "data\boot.log"
 
 New-Item -ItemType Directory -Force -Path (Join-Path $ROOT_DIR "data") | Out-Null
@@ -36,8 +37,8 @@ if (-not (Test-Path $VENV_PYTHON)) {
     exit 1
 }
 
-# Clean up any stale process on backend port 18425 or Vite port 1420
-foreach ($pnum in @($BACKEND_PORT, 1420)) {
+# Clean up any stale process on backend port 18425 or Metro port 8081
+foreach ($pnum in @($BACKEND_PORT, $METRO_PORT)) {
     $staleConns = Get-NetTCPConnection -LocalPort $pnum -State Listen -ErrorAction SilentlyContinue
     foreach ($conn in $staleConns) {
         if ($conn.OwningProcess -gt 0) {
@@ -47,7 +48,7 @@ foreach ($pnum in @($BACKEND_PORT, 1420)) {
     }
 }
 
-# Detect PC LAN IP for one-click Mobile PWA / Capacitor access (fast, non-blocking)
+# Detect PC LAN IP for Mobile app pairing
 $lanIp = "127.0.0.1"
 try {
     $ipObj = Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
@@ -56,43 +57,38 @@ try {
     if ($ipObj) { $lanIp = $ipObj.IPAddress }
 } catch { }
 
-# Enable hot-reload on Python backend by default (pass -NoReload to disable)
 $env:EDITH_PORT = "$BACKEND_PORT"
-$env:EDITH_RELOAD = if ($NoReload -or $Release) { "false" } else { "true" }
+$env:EDITH_RELOAD = if ($NoReload) { "false" } else { "true" }
 
-# 1. Start Python Backend + Voice Worker immediately in parallel (UI BootLoader tracks readiness live)
+# 1. Start Python Backend
 Write-Host "`n[1/3] Launching EDITH AI Core Backend on port $BACKEND_PORT (Hot Reload: $env:EDITH_RELOAD)..." -ForegroundColor Green
 $backendProc = Start-Process -FilePath $VENV_PYTHON -ArgumentList "backend/run_backend.py" -WorkingDirectory $ROOT_DIR -PassThru -NoNewWindow
 
-# 2. Start Voice Worker in parallel (isolated process)
+# 2. Start Voice Worker
 Write-Host "[2/3] Launching Voice Engine Worker in parallel..." -ForegroundColor Green
 "$(Get-Date -Format 'HH:mm:ss') | INFO    | launcher - Launching Backend + Voice Engine Worker in parallel..." | Add-Content -Path $BOOT_LOG -Encoding utf8
 $voiceProc = Start-Process -FilePath $VENV_PYTHON -ArgumentList "voice_worker/run_worker.py" -WorkingDirectory $ROOT_DIR -PassThru -NoNewWindow
 
-# Print Mobile App (PWA + Hot Reload) connection URLs
-Write-Host "`n[Mobile App / PWA Access on Wi-Fi]" -ForegroundColor Magenta
-Write-Host "  Hot-Reload Mobile UI : http://${lanIp}:1420" -ForegroundColor White
-Write-Host "  Backend API / Standalone PWA : http://${lanIp}:$BACKEND_PORT" -ForegroundColor White
+Write-Host "`n[Mobile App Pairing URL]" -ForegroundColor Magenta
+Write-Host "  Enter in Mobile App Server Settings : http://${lanIp}:$BACKEND_PORT" -ForegroundColor White
 
-# 3. Launch Native Desktop App (Tauri with Vite HMR) or Web Mode (-Web)
-$mingwBin = Get-ChildItem "$env:LOCALAPPDATA\Microsoft\WinGet\Packages\BrechtSanders.WinLibs*\mingw64\bin" -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty FullName
-$env:Path = "$env:USERPROFILE\.cargo\bin;" + ($(if ($mingwBin) { "$mingwBin;" } else { "" })) + $env:Path
-$releaseExe = Join-Path $ROOT_DIR "src-tauri\target\release\edith-desktop.exe"
-
+# 3. Launch React Native Target
+$frontendDir = Join-Path $ROOT_DIR "frontend"
 try {
-    if ($Web) {
-        Write-Host "`n[3/3] Launching EDITH Web + Mobile Hot-Reload Server at http://127.0.0.1:1420..." -ForegroundColor Green
-        Set-Location -Path (Join-Path $ROOT_DIR "frontend")
-        npx vite --host 0.0.0.0 --port 1420 --open
-    } elseif ($Release -and (Test-Path $releaseExe)) {
-        Write-Host "`n[3/3] Launching EDITH Native Desktop Application (Release)..." -ForegroundColor Green
-        Start-Process -FilePath $releaseExe -WorkingDirectory $ROOT_DIR -Wait
+    Set-Location -Path $frontendDir
+    if ($Windows) {
+        Write-Host "`n[3/3] Launching React Native Windows Desktop App..." -ForegroundColor Green
+        npx react-native run-windows
+    } elseif ($Android) {
+        Write-Host "`n[3/3] Launching React Native Android App..." -ForegroundColor Green
+        npx react-native run-android
     } else {
-        Write-Host "`n[3/3] Launching EDITH Native Desktop App (Tauri + Vite Hot Reload)..." -ForegroundColor Green
-        Set-Location -Path $ROOT_DIR
-        & (Join-Path $ROOT_DIR "frontend\node_modules\.bin\tauri.cmd") dev
+        Write-Host "`n[3/3] Launching React Native Metro Bundler on port $METRO_PORT..." -ForegroundColor Green
+        Write-Host "  In another terminal, run: cd frontend; npx react-native run-windows  (or run-android)" -ForegroundColor DarkCyan
+        npx react-native start --port $METRO_PORT --host 0.0.0.0
     }
 } finally {
+    Set-Location -Path $ROOT_DIR
     Write-Host "`nShutting down EDITH background processes..." -ForegroundColor Yellow
     if ($backendProc -and -not $backendProc.HasExited) {
         taskkill /T /F /PID $backendProc.Id 2>$null | Out-Null
@@ -100,7 +96,6 @@ try {
     if ($voiceProc -and -not $voiceProc.HasExited) {
         taskkill /T /F /PID $voiceProc.Id 2>$null | Out-Null
     }
-    # Ensure any uvicorn reloader child listening on backend port is also cleaned up
     $leftover = Get-NetTCPConnection -LocalPort $BACKEND_PORT -State Listen -ErrorAction SilentlyContinue
     foreach ($conn in $leftover) {
         if ($conn.OwningProcess -gt 0) {

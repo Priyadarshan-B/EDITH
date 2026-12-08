@@ -11,7 +11,7 @@ from typing import List, Optional, Dict, Any
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
-from sqlalchemy import select, desc
+from sqlalchemy import select, desc, func
 from sqlalchemy.ext.asyncio import AsyncSession
 from loguru import logger
 
@@ -22,6 +22,7 @@ from edith.memory.extractor import memory_extractor
 from edith.memory.learner import continuous_learner
 from edith.providers.manager import model_manager
 from edith.providers.news_lookup import needs_live_news, fetch_news_context
+from edith.core.trace_hub import trace_hub
 from edith.config import settings
 
 router = APIRouter(prefix="/chat", tags=["Chat"])
@@ -83,35 +84,35 @@ async def switch_model(payload: SwitchModelRequest) -> Dict[str, Any]:
 @router.get("/conversations", response_model=List[ConversationOut])
 async def list_conversations(
     limit: int = Query(30, ge=1, le=100),
+    offset: int = Query(0, ge=0),
     db: AsyncSession = Depends(get_db_session),
 ) -> List[ConversationOut]:
-    """Lists recent conversations with message counts."""
+    """Lists recent conversations with aggregated message counts in a single query."""
     query = (
-        select(Conversation)
+        select(
+            Conversation,
+            func.count(Message.id).label("msg_count"),
+        )
+        .outerjoin(Message, Message.conversation_id == Conversation.id)
         .where(Conversation.is_archived == False)
+        .group_by(Conversation.id)
         .order_by(desc(Conversation.updated_at))
         .limit(limit)
+        .offset(offset)
     )
     result = await db.execute(query)
-    conversations = result.scalars().all()
+    rows = result.all()
 
-    output = []
-    for conv in conversations:
-        # Get count of messages
-        count_q = select(Message).where(Message.conversation_id == conv.id)
-        count_res = await db.execute(count_q)
-        msg_count = len(count_res.scalars().all())
-
-        output.append(
-            ConversationOut(
-                id=conv.id,
-                title=conv.title,
-                created_at=conv.created_at,
-                updated_at=conv.updated_at,
-                message_count=msg_count,
-            )
+    return [
+        ConversationOut(
+            id=conv.id,
+            title=conv.title,
+            created_at=conv.created_at,
+            updated_at=conv.updated_at,
+            message_count=int(msg_count or 0),
         )
-    return output
+        for conv, msg_count in rows
+    ]
 
 
 @router.post("/conversations", response_model=ConversationOut)
@@ -139,9 +140,11 @@ async def create_conversation(
 @router.get("/conversations/{conversation_id}", response_model=List[MessageOut])
 async def get_conversation_messages(
     conversation_id: str,
+    limit: Optional[int] = Query(None, ge=1, le=500),
+    offset: int = Query(0, ge=0),
     db: AsyncSession = Depends(get_db_session),
 ) -> List[MessageOut]:
-    """Retrieves all messages for a specific conversation in chronological order."""
+    """Retrieves messages for a specific conversation in chronological order."""
     conv = await db.get(Conversation, conversation_id)
     if not conv:
         raise HTTPException(status_code=404, detail="Conversation not found.")
@@ -150,7 +153,10 @@ async def get_conversation_messages(
         select(Message)
         .where(Message.conversation_id == conversation_id)
         .order_by(Message.created_at)
+        .offset(offset)
     )
+    if limit is not None:
+        query = query.limit(limit)
     result = await db.execute(query)
     messages = result.scalars().all()
 
@@ -271,6 +277,19 @@ async def chat_stream(
         }
         yield f"data: {json.dumps(meta_event)}\n\n"
 
+        await trace_hub.emit(
+            title=f"Received prompt: {last_user_msg.content[:52]}",
+            stage="input",
+            status="active",
+            detail=f"Model: {model_name} ({source_mode})",
+        )
+        if memory_context:
+            await trace_hub.emit(
+                title="Retrieved semantic memory context",
+                stage="memory",
+                status="completed",
+            )
+
         # Check for tool intent first
         from edith.core.orchestrator import orchestrator
         from edith.api.websocket import manager as ws_manager
@@ -278,6 +297,11 @@ async def chat_stream(
         tool_intent = orchestrator.detect_tool_intent(last_user_msg.content)
         if tool_intent:
             tool_name, params = tool_intent
+            await trace_hub.emit(
+                title=f"Executing tool: {tool_name}",
+                stage="tool",
+                status="active",
+            )
             action_res = await orchestrator.execute_or_request_authorization(tool_name, params)
 
             if action_res.get("status") == "completed":
@@ -286,9 +310,20 @@ async def chat_stream(
                 tool_output = f"Boss, {summary}"
                 yield f"data: {json.dumps({'type': 'token', 'content': tool_output})}\n\n"
                 collected_chunks.append(tool_output)
+                await trace_hub.emit(
+                    title=f"Tool completed: {tool_name}",
+                    stage="tool",
+                    status="completed",
+                    detail=summary[:120],
+                )
 
             elif action_res.get("status") == "requires_gui_authorization":
                 await ws_manager.broadcast("ACTION_REQUIRED", action_res)
+                await trace_hub.emit(
+                    title=f"Authorization required: {action_res['tool_name']}",
+                    stage="security",
+                    status="error",
+                )
                 warn_text = (
                     f"Sir, action `{action_res['tool_name']}` is classified as **DESTRUCTIVE_PRIVILEGED**.\n\n"
                     f"Please review and authorize via the security modal on your screen."
@@ -374,6 +409,11 @@ async def chat_stream(
 
                 except Exception as e:
                     logger.error(f"Error during token streaming: {e}")
+                    await trace_hub.emit(
+                        title=f"Stream error: {str(e)[:60]}",
+                        stage="llm",
+                        status="error",
+                    )
                     err_event = {"type": "error", "error": str(e)}
                     yield f"data: {json.dumps(err_event)}\n\n"
 
@@ -381,6 +421,12 @@ async def chat_stream(
         if full_content.strip():
             preview = full_content.strip().replace("\n", " ")[:180]
             logger.info(f"LLM response [{model_name}] ({len(full_content)} chars): {preview}")
+            await trace_hub.emit(
+                title=f"Generated output: {preview[:52]}",
+                stage="llm",
+                status="completed",
+                detail=f"{len(full_content.split())} tokens via {model_name}",
+            )
 
         # Persist assistant message in a fresh session to avoid async generator lifecycle race
         try:
