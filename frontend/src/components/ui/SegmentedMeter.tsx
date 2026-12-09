@@ -1,10 +1,5 @@
-import React, {useEffect} from 'react';
+import React from 'react';
 import {StyleSheet, View} from 'react-native';
-import Animated, {
-  useAnimatedStyle,
-  useSharedValue,
-  withTiming,
-} from 'react-native-reanimated';
 import {Colors} from '../../theme/tokens';
 
 interface SegmentedMeterProps {
@@ -15,40 +10,6 @@ interface SegmentedMeterProps {
   height?: number;
   activeColor?: string;
 }
-
-const MeterSegment: React.FC<{
-  index: number;
-  total: number;
-  filledCount: number;
-  activeColor: string;
-  width: number;
-}> = ({index, total, filledCount, activeColor, width}) => {
-  // Top index is (total - 1), bottom index is 0
-  const positionFromBottom = total - 1 - index;
-  const isActive = positionFromBottom < filledCount;
-  const opacity = useSharedValue(isActive ? 1 : 0.16);
-
-  useEffect(() => {
-    opacity.value = withTiming(isActive ? 1 : 0.16, {duration: 380});
-  }, [isActive, opacity]);
-
-  const animStyle = useAnimatedStyle(() => ({
-    opacity: opacity.value,
-  }));
-
-  return (
-    <Animated.View
-      style={[
-        styles.bar,
-        {
-          width,
-          backgroundColor: isActive ? activeColor : Colors.textMuted,
-        },
-        animStyle,
-      ]}
-    />
-  );
-};
 
 export const SegmentedMeter: React.FC<SegmentedMeterProps> = ({
   percent,
@@ -62,16 +23,23 @@ export const SegmentedMeter: React.FC<SegmentedMeterProps> = ({
 
   return (
     <View style={[styles.container, {height}]}>
-      {Array.from({length: segments}).map((_, idx) => (
-        <MeterSegment
-          key={idx}
-          index={idx}
-          total={segments}
-          filledCount={filledCount}
-          activeColor={activeColor}
-          width={width}
-        />
-      ))}
+      {Array.from({length: segments}).map((_, idx) => {
+        const positionFromBottom = segments - 1 - idx;
+        const isActive = positionFromBottom < filledCount;
+        return (
+          <View
+            key={idx}
+            style={[
+              styles.bar,
+              {
+                width,
+                opacity: isActive ? 1 : 0.16,
+                backgroundColor: isActive ? activeColor : Colors.textMuted,
+              },
+            ]}
+          />
+        );
+      })}
     </View>
   );
 };

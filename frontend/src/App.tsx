@@ -1,21 +1,28 @@
-import React, {useCallback, useEffect, useState} from 'react';
+import React, {useCallback, useEffect, useRef, useState} from 'react';
 import {
   Modal,
+  Platform,
   Pressable,
-  SafeAreaView,
   StatusBar,
   StyleSheet,
+  Text,
   View,
 } from 'react-native';
 import {GestureHandlerRootView} from 'react-native-gesture-handler';
-import {SafeAreaProvider} from 'react-native-safe-area-context';
+import {SafeAreaProvider, SafeAreaView} from 'react-native-safe-area-context';
 import {QueryClientProvider, useQuery} from '@tanstack/react-query';
 import {X} from 'lucide-react-native';
 
-import {Colors} from './theme/tokens';
+import {Colors, Radii, Typography} from './theme/tokens';
 import {useResponsiveLayout} from './theme/styles';
-import {NavSection, PendingActionItem} from './types';
+import {
+  BuilderSubTab,
+  ConsumptionSubTab,
+  NavSection,
+  PendingActionItem,
+} from './types';
 import {hydrateStorage} from './storage/kv';
+import {autoProbeApiBase} from './api/config';
 import {api} from './api/client';
 import {wsClient} from './api/ws';
 import {queryClient, queryKeys} from './api/queryClient';
@@ -23,12 +30,16 @@ import {useSystemStore} from './stores/systemStore';
 import {useVoiceStore} from './stores/voiceStore';
 import {useChatStore} from './stores/chatStore';
 import {useTraceStore} from './stores/traceStore';
+import {speakSpokenResponse} from './utils/voiceBridge';
 
 import {TopNavBar} from './components/layout/TopNavBar';
+import {BottomTabBar} from './components/layout/BottomTabBar';
 import {RightInspectorPanel} from './components/layout/RightInspectorPanel';
 import {BootLoader} from './components/layout/BootLoader';
 import {ActionConfirmationModal} from './components/modals/ActionConfirmationModal';
 import {ServerConnectionModal} from './components/modals/ServerConnectionModal';
+import {ProfileCardModal} from './components/modals/ProfileCardModal';
+import {GlassCard} from './components/ui/GlassCard';
 
 import {DashboardScreen} from './screens/DashboardScreen';
 import {ChatAgentsScreen} from './screens/ChatAgentsScreen';
@@ -36,37 +47,45 @@ import {BuilderScreen} from './screens/BuilderScreen';
 import {ConsumptionScreen} from './screens/ConsumptionScreen';
 
 const AppShell: React.FC = () => {
-  const {showRightRailInline} = useResponsiveLayout();
+  const {isMobile, showRightRailInline} = useResponsiveLayout();
   const [hydrated, setHydrated] = useState(false);
   const [isBooting, setIsBooting] = useState(true);
   const [bootBackendReady, setBootBackendReady] = useState(false);
   const [activeSection, setActiveSection] = useState<NavSection>('dashboard');
+  const [builderSubTab, setBuilderSubTab] = useState<BuilderSubTab>('workspaces');
+  const [consumptionSubTab, setConsumptionSubTab] =
+    useState<ConsumptionSubTab>('system');
   const [inspectorOpenMobile, setInspectorOpenMobile] = useState(false);
   const [serverModalOpen, setServerModalOpen] = useState(false);
+  const [profileModalOpen, setProfileModalOpen] = useState(false);
+  const [memoryExportOpen, setMemoryExportOpen] = useState(false);
   const [pendingAction, setPendingAction] = useState<PendingActionItem | null>(
     null,
   );
+  const greetedRef = useRef(false);
+  const lastAudioAtRef = useRef(0);
 
-  const {
-    isConnected,
-    operatorName,
-    setConnected,
-    updateTelemetry,
-    setHardwareInfo,
-    setOperatorProfile,
-  } = useSystemStore();
-  const {setState, setAudioLevel, setLastTranscript, hydratePreferences, syncFromBackend} =
-    useVoiceStore();
-  const {
-    addMessage,
-    appendStreamToken,
-    finishStreaming,
-    activeConversationId,
-    setActiveConversationId,
-    activeModel,
-    setActiveModel,
-    clearMessages,
-  } = useChatStore();
+  const isConnected = useSystemStore(s => s.isConnected);
+  const operatorName = useSystemStore(s => s.operatorName);
+  const setConnected = useSystemStore(s => s.setConnected);
+  const updateTelemetry = useSystemStore(s => s.updateTelemetry);
+  const setHardwareInfo = useSystemStore(s => s.setHardwareInfo);
+  const setOperatorProfile = useSystemStore(s => s.setOperatorProfile);
+
+  const setState = useVoiceStore(s => s.setState);
+  const setAudioLevel = useVoiceStore(s => s.setAudioLevel);
+  const setLastTranscript = useVoiceStore(s => s.setLastTranscript);
+  const hydratePreferences = useVoiceStore(s => s.hydratePreferences);
+  const syncFromBackend = useVoiceStore(s => s.syncFromBackend);
+
+  const addMessage = useChatStore(s => s.addMessage);
+  const appendStreamToken = useChatStore(s => s.appendStreamToken);
+  const finishStreaming = useChatStore(s => s.finishStreaming);
+  const activeConversationId = useChatStore(s => s.activeConversationId);
+  const setActiveConversationId = useChatStore(s => s.setActiveConversationId);
+  const activeModel = useChatStore(s => s.activeModel);
+  const setActiveModel = useChatStore(s => s.setActiveModel);
+  const clearMessages = useChatStore(s => s.clearMessages);
   const {events: liveTrace, pushEvent} = useTraceStore();
 
   const {data: overview} = useQuery({
@@ -76,8 +95,59 @@ const AppShell: React.FC = () => {
     refetchInterval: 20_000,
   });
 
+  const navigateTo = useCallback(
+    (section: NavSection, subTab?: BuilderSubTab | ConsumptionSubTab) => {
+      setActiveSection(section);
+      if (section === 'builder' && subTab) {
+        setBuilderSubTab(subTab as BuilderSubTab);
+      } else if (section === 'consumption' && subTab) {
+        setConsumptionSubTab(subTab as ConsumptionSubTab);
+      }
+    },
+    [],
+  );
+
+  const triggerStartupGreeting = useCallback(async () => {
+    if (greetedRef.current) return;
+    greetedRef.current = true;
+
+    const hr = new Date().getHours();
+    const tod =
+      hr < 12 ? 'Good morning' : hr < 17 ? 'Good afternoon' : 'Good evening';
+    let greeting = `${tod}, Boss. All EDITH systems are online and standing by.`;
+
+    try {
+      const briefing = await api.getDailyBriefing();
+      if (briefing?.spoken_summary) {
+        greeting = briefing.spoken_summary;
+      }
+    } catch {}
+
+    if (useChatStore.getState().messages.length === 0) {
+      addMessage({
+        role: 'assistant',
+        content: greeting,
+        modelUsed: useChatStore.getState().activeModel,
+      });
+    }
+
+    const vs = useVoiceStore.getState();
+    if (vs.ttsEnabled) {
+      if (Platform.OS === 'android' || Platform.OS === 'web') {
+        speakSpokenResponse(greeting, vs.voicePack, vs.voiceRate);
+      } else {
+        wsClient.send('SYNTHESIZE_AND_PLAY', {text: greeting});
+      }
+    }
+  }, [addMessage]);
+
   const probeBackend = useCallback(async () => {
     try {
+      const foundUrl = await autoProbeApiBase();
+      if (!foundUrl) {
+        setConnected(false);
+        return;
+      }
       const health = await api.checkHealth();
       const detected =
         health.models.active_model || health.models.routing_model;
@@ -85,17 +155,26 @@ const AppShell: React.FC = () => {
       setActiveModel(detected);
       setConnected(true);
       setBootBackendReady(true);
-      syncFromBackend();
+      wsClient.refreshUrl();
+      await syncFromBackend();
       api
         .getOperatorProfile()
         .then(prof => {
           if (prof?.name) setOperatorProfile(prof.name, prof.title);
         })
         .catch(() => {});
+      triggerStartupGreeting();
     } catch {
       setConnected(false);
     }
-  }, [setHardwareInfo, setActiveModel, setConnected, syncFromBackend, setOperatorProfile]);
+  }, [
+    setHardwareInfo,
+    setActiveModel,
+    setConnected,
+    syncFromBackend,
+    setOperatorProfile,
+    triggerStartupGreeting,
+  ]);
 
   useEffect(() => {
     let mounted = true;
@@ -103,16 +182,21 @@ const AppShell: React.FC = () => {
       if (!mounted) return;
       hydratePreferences();
       setHydrated(true);
-      probeBackend();
-      wsClient.connect();
+      probeBackend().then(() => {
+        wsClient.connect();
+      });
     });
 
-    // Retry health probe briefly during startup
+    // Auto-enter app smoothly after 2.2s on startup even if backend is offline
+    const bootFallback = setTimeout(() => {
+      setIsBooting(false);
+    }, 2200);
+
     const bootProbeTimer = setInterval(() => {
       if (!useSystemStore.getState().isConnected) {
         probeBackend();
       }
-    }, 1500);
+    }, 10000);
 
     const unsubs = [
       wsClient.on('CONNECTION_STATUS', payload => {
@@ -128,7 +212,13 @@ const AppShell: React.FC = () => {
         if (payload?.state) setState(payload.state);
       }),
       wsClient.on('AUDIO_LEVEL', payload => {
-        if (typeof payload?.level === 'number') setAudioLevel(payload.level);
+        if (typeof payload?.level === 'number') {
+          const now = Date.now();
+          if (now - lastAudioAtRef.current >= 100) {
+            lastAudioAtRef.current = now;
+            setAudioLevel(payload.level);
+          }
+        }
       }),
       wsClient.on('WAKE_WORD_DETECTED', () => {
         setState('listening');
@@ -164,10 +254,18 @@ const AppShell: React.FC = () => {
             }
           },
           token => appendStreamToken(token),
-          () => {
+          (_convId, spokenText) => {
             finishStreaming();
             setState('idle');
             queryClient.invalidateQueries({queryKey: queryKeys.conversations});
+            const vs = useVoiceStore.getState();
+            if (vs.ttsEnabled && spokenText) {
+              if (Platform.OS === 'android' || Platform.OS === 'web') {
+                speakSpokenResponse(spokenText, vs.voicePack, vs.voiceRate);
+              } else {
+                wsClient.send('SYNTHESIZE_AND_PLAY', {text: spokenText});
+              }
+            }
           },
           err => {
             appendStreamToken(`\n[Voice Error: ${err}]`);
@@ -180,6 +278,7 @@ const AppShell: React.FC = () => {
 
     return () => {
       mounted = false;
+      clearTimeout(bootFallback);
       clearInterval(bootProbeTimer);
       unsubs.forEach(u => u());
       wsClient.close();
@@ -207,35 +306,39 @@ const AppShell: React.FC = () => {
 
   if (isBooting) {
     return (
-      <>
+      <SafeAreaView
+        style={styles.safeArea}
+        edges={['top', 'bottom', 'left', 'right']}>
         <StatusBar barStyle="light-content" backgroundColor={Colors.bgBase} />
         <BootLoader
           backendReady={bootBackendReady}
           onComplete={() => setIsBooting(false)}
           onOpenServerSettings={() => setServerModalOpen(true)}
         />
-        <ServerConnectionModal
-          visible={serverModalOpen}
-          onClose={() => setServerModalOpen(false)}
-          onSaved={probeBackend}
-        />
-      </>
+        {serverModalOpen && (
+          <ServerConnectionModal
+            visible={serverModalOpen}
+            onClose={() => setServerModalOpen(false)}
+            onSaved={probeBackend}
+          />
+        )}
+      </SafeAreaView>
     );
   }
 
   return (
-    <SafeAreaView style={styles.safeArea}>
+    <SafeAreaView style={styles.safeArea} edges={['top', 'left', 'right']}>
       <StatusBar barStyle="light-content" backgroundColor={Colors.bgBase} />
 
       <TopNavBar
         activeSection={activeSection}
-        onSelectSection={setActiveSection}
+        onSelectSection={sec => navigateTo(sec)}
         onNewChat={() => {
           clearMessages();
-          setActiveSection('agents');
+          navigateTo('agents');
         }}
         onOpenServerSettings={() => setServerModalOpen(true)}
-        onToggleInspector={() => setInspectorOpenMobile(true)}
+        onOpenProfile={() => setProfileModalOpen(true)}
         isConnected={isConnected}
         operatorName={operatorName}
       />
@@ -243,31 +346,49 @@ const AppShell: React.FC = () => {
       <View style={styles.workspace}>
         <View style={styles.mainPane}>
           {activeSection === 'dashboard' && (
-            <DashboardScreen onNavigate={setActiveSection} />
+            <DashboardScreen onNavigate={navigateTo} />
           )}
-          {activeSection === 'agents' && <ChatAgentsScreen />}
-          {activeSection === 'builder' && <BuilderScreen />}
-          {activeSection === 'consumption' && <ConsumptionScreen />}
+          {activeSection === 'agents' && (
+            <ChatAgentsScreen
+              onOpenServerSettings={() => setServerModalOpen(true)}
+            />
+          )}
+          {activeSection === 'builder' && (
+            <BuilderScreen initialSubTab={builderSubTab} />
+          )}
+          {activeSection === 'consumption' && (
+            <ConsumptionScreen initialSubTab={consumptionSubTab} />
+          )}
         </View>
 
         {showRightRailInline && (
           <RightInspectorPanel
             overview={overview}
             liveTrace={liveTrace}
-            onNavigateMemory={() => setActiveSection('consumption')}
+            panelWidth={320}
+            onExportMemory={() => setMemoryExportOpen(true)}
+            onNavigateMemory={() => navigateTo('consumption', 'memory')}
           />
         )}
       </View>
 
+      {/* Dedicated Bottom Tab Bar on Phones */}
+      {isMobile && (
+        <BottomTabBar
+          activeSection={activeSection}
+          onSelectSection={sec => navigateTo(sec)}
+        />
+      )}
+
       {/* Mobile Inspector Slide-over Modal */}
-      {!showRightRailInline && (
+      {!showRightRailInline && inspectorOpenMobile && (
         <Modal
           visible={inspectorOpenMobile}
           transparent
           animationType="slide"
           onRequestClose={() => setInspectorOpenMobile(false)}>
           <View style={styles.mobileSheetOverlay}>
-            <View style={styles.mobileSheet}>
+            <SafeAreaView style={styles.mobileSheet} edges={['top', 'bottom']}>
               <Pressable
                 onPress={() => setInspectorOpenMobile(false)}
                 style={styles.mobileSheetClose}>
@@ -277,31 +398,77 @@ const AppShell: React.FC = () => {
                 overview={overview}
                 liveTrace={liveTrace}
                 panelWidth={320}
+                onExportMemory={() => {
+                  setInspectorOpenMobile(false);
+                  setMemoryExportOpen(true);
+                }}
                 onNavigateMemory={() => {
                   setInspectorOpenMobile(false);
-                  setActiveSection('consumption');
+                  navigateTo('consumption', 'memory');
                 }}
               />
-            </View>
+            </SafeAreaView>
           </View>
         </Modal>
       )}
 
-      <ActionConfirmationModal
-        action={pendingAction}
-        onDismiss={() => setPendingAction(null)}
-        onResolved={() => {
-          setPendingAction(null);
-          queryClient.invalidateQueries({queryKey: queryKeys.auditLogs});
-          queryClient.invalidateQueries({queryKey: queryKeys.dashboard('today')});
-        }}
-      />
+      {/* Memory Snapshot Export Modal */}
+      {memoryExportOpen && (
+        <Modal
+          visible={memoryExportOpen}
+          transparent
+          animationType="fade"
+          onRequestClose={() => setMemoryExportOpen(false)}>
+          <View style={styles.modalOverlay}>
+            <GlassCard variant="featured" style={styles.exportCard}>
+              <View style={styles.exportHeader}>
+                <Text style={Typography.h2}>Memory Snapshot Export</Text>
+                <Pressable onPress={() => setMemoryExportOpen(false)}>
+                  <X size={16} color={Colors.textSecondary} />
+                </Pressable>
+              </View>
+              <Text selectable style={styles.exportBody}>
+                {(overview?.memory_snapshot?.top_facts || [])
+                  .map(f => `[${f.category}] ${f.content}`)
+                  .join('\n\n') ||
+                  overview?.memory_snapshot?.summary ||
+                  'No stored facts yet.'}
+              </Text>
+            </GlassCard>
+          </View>
+        </Modal>
+      )}
 
-      <ServerConnectionModal
-        visible={serverModalOpen}
-        onClose={() => setServerModalOpen(false)}
-        onSaved={probeBackend}
-      />
+      {pendingAction && (
+        <ActionConfirmationModal
+          action={pendingAction}
+          onDismiss={() => setPendingAction(null)}
+          onResolved={() => {
+            setPendingAction(null);
+            queryClient.invalidateQueries({queryKey: queryKeys.auditLogs});
+            queryClient.invalidateQueries({queryKey: queryKeys.dashboard('today')});
+          }}
+        />
+      )}
+
+      {profileModalOpen && (
+        <ProfileCardModal
+          visible={profileModalOpen}
+          onClose={() => setProfileModalOpen(false)}
+          onOpenServerSettings={() => setServerModalOpen(true)}
+          onOpenInspector={
+            !showRightRailInline ? () => setInspectorOpenMobile(true) : undefined
+          }
+        />
+      )}
+
+      {serverModalOpen && (
+        <ServerConnectionModal
+          visible={serverModalOpen}
+          onClose={() => setServerModalOpen(false)}
+          onSaved={probeBackend}
+        />
+      )}
     </SafeAreaView>
   );
 };
@@ -336,6 +503,7 @@ const styles = StyleSheet.create({
   },
   mainPane: {
     flex: 1,
+    minWidth: 0,
   },
   mobileSheetOverlay: {
     flex: 1,
@@ -353,5 +521,29 @@ const styles = StyleSheet.create({
     right: 12,
     zIndex: 10,
     padding: 6,
+  },
+  modalOverlay: {
+    flex: 1,
+    backgroundColor: Colors.bgOverlay,
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: 20,
+  },
+  exportCard: {
+    width: '100%',
+    maxWidth: 440,
+    padding: 18,
+    gap: 12,
+    borderRadius: Radii.lg,
+  },
+  exportHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  exportBody: {
+    fontSize: 12.5,
+    color: Colors.textSecondary,
+    lineHeight: 19,
   },
 });

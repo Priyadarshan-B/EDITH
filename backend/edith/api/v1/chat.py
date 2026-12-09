@@ -461,12 +461,15 @@ async def chat_stream(
         except Exception as e:
             logger.error(f"Failed to persist assistant response to SQLite: {e}")
 
-        # Yield completion event
+        # Yield completion event with dual payload (full chat content + clean spoken_text)
+        from edith.api.v1.voice import _fallback_spoken_summary
+        spoken_text = _fallback_spoken_summary(full_content)
         done_event = {
             "type": "done",
             "conversation_id": conv_id,
             "message_id": assistant_msg_id,
             "total_tokens": len(full_content.split()),
+            "spoken_text": spoken_text,
         }
         yield f"data: {json.dumps(done_event)}\n\n"
 

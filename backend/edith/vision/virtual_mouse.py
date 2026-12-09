@@ -86,10 +86,10 @@ class Win32MouseDriver:
         ay = int(ny * 65535)
         self._send(ax, ay, 0, MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE)
 
-    def move_delta(self, dx: float, dy: float):
+    def move_delta(self, dx: float, dy: float, sensitivity: float = 1.25):
         """Relative cursor movement for mobile remote trackpad gestures."""
-        ix = int(round(dx * self._sensitivity))
-        iy = int(round(dy * self._sensitivity))
+        ix = int(round(dx * sensitivity))
+        iy = int(round(dy * sensitivity))
         if ix != 0 or iy != 0:
             self._send(ix, iy, 0, MOUSEEVENTF_MOVE)
 
@@ -189,66 +189,100 @@ class VirtualMouseController:
         return self.status()
 
     def _start_camera_worker_if_available(self):
-        """Starts optional Python OpenCV + MediaPipe camera tracker if packages are installed."""
+        """Starts optional Python OpenCV + MediaPipe Tasks HandLandmarker camera tracker."""
         if self._camera_thread and self._camera_thread.is_alive():
             return
         try:
             import cv2  # type: ignore
             import mediapipe as mp  # type: ignore
+            from mediapipe.tasks.python import BaseOptions  # type: ignore
+            from mediapipe.tasks.python import vision as mp_vision  # type: ignore
+            from edith.config import find_project_root
         except ImportError:
-            # Remote trackpad / gesture events over WS/REST remain active even without cv2/mediapipe
+            return
+
+        model_path = find_project_root() / "models" / "vision" / "hand_landmarker.task"
+        if not model_path.exists():
+            with self._lock:
+                self._last_error = f"Hand landmarker model not found; remote trackpad active."
             return
 
         self._camera_stop_event.clear()
 
         def _worker():
             cap = None
+            landmarker = None
             try:
                 cap = cv2.VideoCapture(self._camera_index)
                 if not cap.isOpened():
                     with self._lock:
                         self._last_error = f"Camera index {self._camera_index} unavailable; remote trackpad active."
                     return
-                mp_hands = mp.solutions.hands
+
+                options = mp_vision.HandLandmarkerOptions(
+                    base_options=BaseOptions(model_asset_path=str(model_path)),
+                    running_mode=mp_vision.RunningMode.VIDEO,
+                    num_hands=1,
+                    min_hand_detection_confidence=0.6,
+                    min_hand_presence_confidence=0.6,
+                    min_tracking_confidence=0.6,
+                )
+                landmarker = mp_vision.HandLandmarker.create_from_options(options)
+
                 with self._lock:
                     self._camera_active = True
                     self._current_gesture = "tracking"
+
                 prev_nx, prev_ny = 0.5, 0.5
-                with mp_hands.Hands(max_num_hands=1, min_detection_confidence=0.65, min_tracking_confidence=0.65) as hands:
-                    while not self._camera_stop_event.is_set():
-                        ok, frame = cap.read()
-                        if not ok:
-                            time.sleep(0.03)
-                            continue
-                        if self._mirror:
-                            frame = cv2.flip(frame, 1)
-                        rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-                        res = hands.process(rgb)
-                        if res.multi_hand_landmarks:
-                            lm = res.multi_hand_landmarks[0].landmark
-                            ix, iy = lm[8].x, lm[8].y
-                            tx, ty = lm[4].x, lm[4].y
-                            alpha = max(0.1, min(0.9, self._smoothing))
-                            nx = prev_nx + (ix - prev_nx) * (1.0 - alpha)
-                            ny = prev_ny + (iy - prev_ny) * (1.0 - alpha)
-                            prev_nx, prev_ny = nx, ny
-                            self._driver.move_normalized(nx, ny)
-                            dist = ((ix - tx) ** 2 + (iy - ty) ** 2) ** 0.5
-                            if dist < 0.045:
-                                with self._lock:
-                                    self._current_gesture = "pinch_click"
-                                self._driver.left_click()
-                                time.sleep(0.18)
-                            else:
-                                with self._lock:
-                                    self._current_gesture = "pointer"
-                        time.sleep(0.015)
+                last_click_at = 0.0
+                start_ts_ms = int(time.monotonic() * 1000)
+
+                while not self._camera_stop_event.is_set():
+                    ok, frame = cap.read()
+                    if not ok:
+                        time.sleep(0.03)
+                        continue
+                    if self._mirror:
+                        frame = cv2.flip(frame, 1)
+
+                    rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+                    mp_img = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb)
+                    ts_ms = max(start_ts_ms + 1, int(time.monotonic() * 1000))
+                    start_ts_ms = ts_ms
+
+                    res = landmarker.detect_for_video(mp_img, ts_ms)
+                    if res.hand_landmarks:
+                        lm = res.hand_landmarks[0]
+                        ix, iy = lm[8].x, lm[8].y
+                        tx, ty = lm[4].x, lm[4].y
+                        alpha = max(0.1, min(0.9, self._smoothing))
+                        nx = prev_nx + (ix - prev_nx) * (1.0 - alpha)
+                        ny = prev_ny + (iy - prev_ny) * (1.0 - alpha)
+                        prev_nx, prev_ny = nx, ny
+                        self._driver.move_normalized(nx, ny)
+
+                        dist = ((ix - tx) ** 2 + (iy - ty) ** 2) ** 0.5
+                        now = time.monotonic()
+                        if dist < 0.045 and (now - last_click_at) > 0.35:
+                            last_click_at = now
+                            with self._lock:
+                                self._current_gesture = "pinch_click"
+                            self._driver.left_click()
+                        else:
+                            with self._lock:
+                                self._current_gesture = "pointer"
+                    time.sleep(0.015)
             except Exception as exc:
                 with self._lock:
                     self._last_error = str(exc)
             finally:
                 with self._lock:
                     self._camera_active = False
+                if landmarker is not None:
+                    try:
+                        landmarker.close()
+                    except Exception:
+                        pass
                 if cap is not None:
                     cap.release()
 
@@ -305,7 +339,7 @@ class VirtualMouseController:
         elif action == "move_delta":
             dx = float(payload.get("dx", 0.0))
             dy = float(payload.get("dy", 0.0))
-            self._driver.move_delta(dx, dy)
+            self._driver.move_delta(dx, dy, sensitivity=self._sensitivity)
         elif action == "left_click":
             self._driver.left_click()
         elif action == "double_click":

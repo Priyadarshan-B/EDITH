@@ -44,7 +44,7 @@ voice:
     min_silence_duration_ms: 600
   stt:
     provider: "faster-whisper"
-    model_size: "base.en"
+    model_size: "small.en"
     compute_type: "int8"
     language: "en"
   tts:

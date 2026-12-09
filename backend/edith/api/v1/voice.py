@@ -3,12 +3,16 @@ Neural Text-to-Speech (Edge-TTS) and Female English Voice Pack API for EDITH.
 """
 
 from __future__ import annotations
+import asyncio
 import io
 import json
 import re
+import sys
+import wave
 from pathlib import Path
 from typing import List, Optional
-from fastapi import APIRouter, HTTPException
+import numpy as np
+from fastapi import APIRouter, File, HTTPException, Query, UploadFile
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 from loguru import logger
@@ -214,28 +218,49 @@ async def summarize_for_speech(payload: SummarizeSpeechRequest):
     return {"spoken_text": _fallback_spoken_summary(payload.text), "summarized": False}
 
 
+async def _synthesize_edge_mp3(text: str, voice: Optional[str], rate: Optional[float]) -> bytes:
+    selected_voice = voice if (voice and voice in _VALID_VOICE_IDS) else _voice_state["active_voice"]
+    selected_rate = rate if rate is not None else _voice_state["rate"]
+    rate_str = _format_edge_rate(selected_rate)
+
+    import edge_tts
+
+    communicate = edge_tts.Communicate(text, selected_voice, rate=rate_str)
+    audio_buffer = io.BytesIO()
+    async for chunk in communicate.stream():
+        if chunk["type"] == "audio":
+            audio_buffer.write(chunk["data"])
+
+    audio_bytes = audio_buffer.getvalue()
+    if not audio_bytes:
+        raise RuntimeError("Edge-TTS returned empty audio stream.")
+    return audio_bytes
+
+
+@router.get("/synthesize")
+async def synthesize_speech_get(
+    text: str = Query(..., min_length=1, max_length=4000),
+    voice: Optional[str] = Query(default=None),
+    rate: Optional[float] = Query(default=None, ge=0.5, le=1.5),
+):
+    """GET endpoint for streaming Edge-TTS MP3 directly in native MediaPlayer."""
+    try:
+        audio_bytes = await _synthesize_edge_mp3(text, voice, rate)
+        return Response(
+            content=audio_bytes,
+            media_type="audio/mpeg",
+            headers={"Cache-Control": "no-store"},
+        )
+    except Exception as e:
+        logger.warning(f"Edge-TTS GET synthesis failed: {e}")
+        raise HTTPException(status_code=503, detail=f"TTS synthesis unavailable: {e}")
+
+
 @router.post("/synthesize")
 async def synthesize_speech(payload: SynthesizeRequest):
     """Synthesizes speech using Edge-TTS neural voices and returns MP3 audio bytes."""
-    voice = payload.voice or _voice_state["active_voice"]
-    if voice not in _VALID_VOICE_IDS:
-        voice = _voice_state["active_voice"]
-    rate = payload.rate if payload.rate is not None else _voice_state["rate"]
-    rate_str = _format_edge_rate(rate)
-
     try:
-        import edge_tts
-
-        communicate = edge_tts.Communicate(payload.text, voice, rate=rate_str)
-        audio_buffer = io.BytesIO()
-        async for chunk in communicate.stream():
-            if chunk["type"] == "audio":
-                audio_buffer.write(chunk["data"])
-
-        audio_bytes = audio_buffer.getvalue()
-        if not audio_bytes:
-            raise RuntimeError("Edge-TTS returned empty audio stream.")
-
+        audio_bytes = await _synthesize_edge_mp3(payload.text, payload.voice, payload.rate)
         return Response(
             content=audio_bytes,
             media_type="audio/mpeg",
@@ -244,3 +269,59 @@ async def synthesize_speech(payload: SynthesizeRequest):
     except Exception as e:
         logger.warning(f"Edge-TTS synthesis failed: {e}")
         raise HTTPException(status_code=503, detail=f"TTS synthesis unavailable: {e}")
+
+
+_backend_stt_model = None
+
+
+def _ensure_project_root_on_path() -> None:
+    root_str = str(find_project_root())
+    if root_str not in sys.path:
+        sys.path.insert(0, root_str)
+
+
+def _get_backend_stt():
+    global _backend_stt_model
+    if _backend_stt_model is None:
+        _ensure_project_root_on_path()
+        from voice_worker.stt import SpeechTranscriber
+        from voice_worker.config import STTWorkerConfig
+
+        cfg = STTWorkerConfig(model_size=settings.voice.stt.model_size or "small.en")
+        _backend_stt_model = SpeechTranscriber(cfg)
+    return _backend_stt_model
+
+
+def _transcribe_wav_bytes_sync(raw_bytes: bytes) -> str:
+    _ensure_project_root_on_path()
+    from voice_worker.stt import normalize_edith_transcript
+
+    with wave.open(io.BytesIO(raw_bytes), "rb") as wf:
+        sample_rate = wf.getframerate()
+        n_frames = wf.getnframes()
+        pcm = wf.readframes(n_frames)
+
+    audio_i16 = np.frombuffer(pcm, dtype=np.int16)
+    if audio_i16.size == 0:
+        return ""
+
+    stt = _get_backend_stt()
+    if stt.model is None:
+        return ""
+    return normalize_edith_transcript(stt.transcribe(audio_i16, sample_rate=sample_rate))
+
+
+@router.post("/transcribe")
+async def transcribe_audio(file: UploadFile = File(...)):
+    """Transcribes uploaded 16kHz mono PCM WAV audio using faster-whisper with EDITH domain biasing."""
+    raw = await file.read()
+    if not raw:
+        raise HTTPException(status_code=400, detail="Empty audio payload.")
+    try:
+        text = await asyncio.to_thread(_transcribe_wav_bytes_sync, raw)
+        return {"text": text, "model": settings.voice.stt.model_size or "small.en"}
+    except wave.Error as e:
+        raise HTTPException(status_code=400, detail=f"Invalid WAV audio: {e}")
+    except Exception as e:
+        logger.warning(f"Backend Whisper transcribe error: {e}")
+        raise HTTPException(status_code=500, detail=f"Transcription failed: {e}")

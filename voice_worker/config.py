@@ -27,7 +27,7 @@ class VADWorkerConfig(BaseModel):
 
 
 class STTWorkerConfig(BaseModel):
-    model_size: str = "base.en"
+    model_size: str = "small.en"
     compute_type: str = "int8"
     device: str = "cpu"
     threads: int = 4

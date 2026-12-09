@@ -10,6 +10,7 @@ import {Colors} from '../src/theme/tokens';
 import {getApiBase, getWsUrl, setApiBase} from '../src/api/config';
 import {useChatStore} from '../src/stores/chatStore';
 import {useTraceStore} from '../src/stores/traceStore';
+import {normalizeEdithTranscript} from '../src/utils/voiceBridge';
 
 describe('EDITH React Native Core', () => {
   it('exposes obsidian teal theme tokens', () => {
@@ -48,5 +49,14 @@ describe('EDITH React Native Core', () => {
       title: 'Generated output',
     });
     expect(useTraceStore.getState().events[0].id).toBe('t1');
+  });
+
+  it('normalizes phonetic misrecognitions of EDITH', () => {
+    expect(normalizeEdithTranscript('hey idiot check git status')).toBe(
+      'hey EDITH check git status',
+    );
+    expect(normalizeEdithTranscript('Hey edit open tasks')).toBe(
+      'Hey EDITH open tasks',
+    );
   });
 });

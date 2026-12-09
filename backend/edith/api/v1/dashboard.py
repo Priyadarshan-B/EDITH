@@ -98,8 +98,8 @@ async def get_dashboard_overview(
     )
     error_logs_count = int((await db.execute(err_logs_q)).scalar() or 0)
 
-    total_ops = max(1, msg_count + total_actions)
-    error_rate = round(((failed_actions + error_logs_count) / total_ops) * 100, 1)
+    total_ops = max(1, msg_count + total_actions + error_logs_count)
+    error_rate = min(100.0, round(((failed_actions + error_logs_count) / total_ops) * 100, 1))
     success_rate = max(0, min(100, round(100 - error_rate, 1)))
 
     # 4. Usage stepped series (fetch timestamps + tokens since window)

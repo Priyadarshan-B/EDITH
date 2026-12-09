@@ -1,4 +1,4 @@
-import React, {useMemo, useRef} from 'react';
+import React, {useCallback, useMemo, useRef} from 'react';
 import {
   PanResponder,
   Pressable,
@@ -12,59 +12,97 @@ import {Colors, Radii, Typography} from '../../theme/tokens';
 import {api} from '../../api/client';
 import {wsClient} from '../../api/ws';
 import {queryKeys} from '../../api/queryClient';
+import {useSystemStore} from '../../stores/systemStore';
 import {GlassCard} from '../ui/GlassCard';
 import {StatusBadge} from '../ui/StatusBadge';
 
-export const VirtualMousePad: React.FC = () => {
+interface VirtualMousePadProps {
+  onTrackpadTouchChange?: (touching: boolean) => void;
+}
+
+export const VirtualMousePad: React.FC<VirtualMousePadProps> = ({
+  onTrackpadTouchChange,
+}) => {
   const qc = useQueryClient();
+  const {isConnected} = useSystemStore();
   const lastTouch = useRef({x: 0, y: 0});
+  const startTouch = useRef({x: 0, y: 0, time: 0});
   const lastSentAt = useRef(0);
+  const enabledRef = useRef(false);
 
   const {data: status} = useQuery({
     queryKey: queryKeys.virtualMouse,
     queryFn: () => api.getVirtualMouseStatus(),
+    enabled: isConnected,
     refetchInterval: 4000,
   });
 
+  const enabled = Boolean(status?.enabled);
+  enabledRef.current = enabled;
+
   const toggleMutation = useMutation({
-    mutationFn: (enabled: boolean) => api.toggleVirtualMouse(enabled),
+    mutationFn: (nextEnabled: boolean) => api.toggleVirtualMouse(nextEnabled),
     onSuccess: next => qc.setQueryData(queryKeys.virtualMouse, next),
   });
 
-  const dispatchGesture = (payload: Record<string, any>) => {
-    wsClient.send('VIRTUAL_MOUSE_EVENT', payload);
-  };
+  const configMutation = useMutation({
+    mutationFn: (sensitivity: number) =>
+      api.configureVirtualMouse({sensitivity}),
+    onSuccess: next => qc.setQueryData(queryKeys.virtualMouse, next),
+  });
+
+  const dispatchGesture = useCallback((payload: Record<string, any>) => {
+    const sentViaWs = wsClient.send('VIRTUAL_MOUSE_EVENT', payload);
+    if (!sentViaWs) {
+      api.sendVirtualMouseEvent(payload).catch(() => {});
+    }
+  }, []);
 
   const panResponder = useMemo(
     () =>
       PanResponder.create({
-        onStartShouldSetPanResponder: () => true,
-        onMoveShouldSetPanResponder: () => true,
+        onStartShouldSetPanResponder: () => enabledRef.current,
+        onStartShouldSetPanResponderCapture: () => enabledRef.current,
+        onMoveShouldSetPanResponder: () => enabledRef.current,
+        onMoveShouldSetPanResponderCapture: () => enabledRef.current,
+        onPanResponderTerminationRequest: () => false,
         onPanResponderGrant: evt => {
-          lastTouch.current = {
-            x: evt.nativeEvent.locationX,
-            y: evt.nativeEvent.locationY,
-          };
+          onTrackpadTouchChange?.(true);
+          const x = evt.nativeEvent.locationX;
+          const y = evt.nativeEvent.locationY;
+          lastTouch.current = {x, y};
+          startTouch.current = {x, y, time: Date.now()};
         },
         onPanResponderMove: evt => {
           const now = Date.now();
-          if (now - lastSentAt.current < 22) return;
+          if (now - lastSentAt.current < 18) return;
           lastSentAt.current = now;
-          const dx = (evt.nativeEvent.locationX - lastTouch.current.x) * 2.2;
-          const dy = (evt.nativeEvent.locationY - lastTouch.current.y) * 2.2;
-          lastTouch.current = {
-            x: evt.nativeEvent.locationX,
-            y: evt.nativeEvent.locationY,
-          };
-          if (Math.abs(dx) > 0.4 || Math.abs(dy) > 0.4) {
+          const x = evt.nativeEvent.locationX;
+          const y = evt.nativeEvent.locationY;
+          const dx = (x - lastTouch.current.x) * 2.4;
+          const dy = (y - lastTouch.current.y) * 2.4;
+          lastTouch.current = {x, y};
+          if (Math.abs(dx) > 0.3 || Math.abs(dy) > 0.3) {
             dispatchGesture({action: 'move_delta', dx, dy, gesture: 'trackpad'});
           }
         },
+        onPanResponderRelease: evt => {
+          onTrackpadTouchChange?.(false);
+          const dt = Date.now() - startTouch.current.time;
+          const dist = Math.hypot(
+            evt.nativeEvent.locationX - startTouch.current.x,
+            evt.nativeEvent.locationY - startTouch.current.y,
+          );
+          if (dt < 220 && dist < 8) {
+            dispatchGesture({action: 'left_click', gesture: 'tap_click'});
+          }
+        },
+        onPanResponderTerminate: () => {
+          onTrackpadTouchChange?.(false);
+        },
       }),
-    [],
+    [dispatchGesture, onTrackpadTouchChange],
   );
-
-  const enabled = Boolean(status?.enabled);
 
   return (
     <View style={styles.root}>
@@ -72,13 +110,16 @@ export const VirtualMousePad: React.FC = () => {
         <View style={styles.header}>
           <View style={styles.titleRow}>
             <MousePointer2 size={16} color={Colors.teal} />
-            <Text style={Typography.h2}>Virtual Mouse & Remote Trackpad</Text>
+            <Text style={[Typography.h2, {flexShrink: 1}]}>
+              Virtual Mouse & Trackpad
+            </Text>
           </View>
           <StatusBadge status={enabled ? 'RUNNING' : 'IDLED'} />
         </View>
 
         <Text style={styles.sub}>
-          Engine: {status?.engine || 'python-cv-win32'} • Gesture: {status?.gesture || 'idle'}
+          Engine: {status?.engine || 'remote-trackpad-win32'} • Gesture:{' '}
+          {status?.gesture || 'idle'}
         </Text>
 
         {status?.last_error ? (
@@ -94,6 +135,24 @@ export const VirtualMousePad: React.FC = () => {
           </Text>
         </Pressable>
 
+        {/* Sensitivity Selector */}
+        <View style={styles.sensRow}>
+          <Text style={styles.sensLabel}>Sensitivity:</Text>
+          {[0.8, 1.25, 1.8].map(val => {
+            const active = Math.abs((status?.sensitivity ?? 1.25) - val) < 0.1;
+            return (
+              <Pressable
+                key={val}
+                onPress={() => configMutation.mutate(val)}
+                style={[styles.sensChip, active && styles.sensChipActive]}>
+                <Text style={[styles.sensChipText, active && {color: Colors.teal}]}>
+                  {val}x
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
+
         {/* Remote Touch Trackpad Surface */}
         <View
           {...panResponder.panHandlers}
@@ -101,8 +160,8 @@ export const VirtualMousePad: React.FC = () => {
           <Hand size={24} color={enabled ? Colors.teal : Colors.textMuted} />
           <Text style={styles.trackpadTitle}>
             {enabled
-              ? 'Drag here to move Windows cursor'
-              : 'Enable Virtual Mouse above to activate remote trackpad'}
+              ? 'Slide to move Windows cursor • Tap to Left Click'
+              : 'Enable Virtual Mouse above to activate camera & trackpad'}
           </Text>
         </View>
 
@@ -110,25 +169,31 @@ export const VirtualMousePad: React.FC = () => {
           <Pressable
             disabled={!enabled}
             onPress={() => dispatchGesture({action: 'left_click', gesture: 'click'})}
-            style={styles.padActionBtn}>
-            <Text style={styles.padActionText}>Left Click</Text>
+            style={[styles.padActionBtn, !enabled && {opacity: 0.45}]}>
+            <Text style={styles.padActionText}>Left</Text>
+          </Pressable>
+          <Pressable
+            disabled={!enabled}
+            onPress={() => dispatchGesture({action: 'double_click', gesture: 'dbl_click'})}
+            style={[styles.padActionBtn, !enabled && {opacity: 0.45}]}>
+            <Text style={styles.padActionText}>2x Click</Text>
           </Pressable>
           <Pressable
             disabled={!enabled}
             onPress={() => dispatchGesture({action: 'right_click', gesture: 'right_click'})}
-            style={styles.padActionBtn}>
-            <Text style={styles.padActionText}>Right Click</Text>
+            style={[styles.padActionBtn, !enabled && {opacity: 0.45}]}>
+            <Text style={styles.padActionText}>Right</Text>
           </Pressable>
           <Pressable
             disabled={!enabled}
             onPress={() => dispatchGesture({action: 'scroll', dy: 120, gesture: 'scroll_up'})}
-            style={styles.padActionBtn}>
+            style={[styles.padActionBtn, !enabled && {opacity: 0.45}]}>
             <ArrowUp size={14} color={Colors.teal} />
           </Pressable>
           <Pressable
             disabled={!enabled}
             onPress={() => dispatchGesture({action: 'scroll', dy: -120, gesture: 'scroll_down'})}
-            style={styles.padActionBtn}>
+            style={[styles.padActionBtn, !enabled && {opacity: 0.45}]}>
             <ArrowDown size={14} color={Colors.teal} />
           </Pressable>
         </View>
@@ -149,11 +214,14 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+    gap: 8,
   },
   titleRow: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
+    flex: 1,
+    minWidth: 0,
   },
   sub: {
     fontSize: 12,
@@ -182,8 +250,35 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     color: Colors.teal,
   },
+  sensRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  sensLabel: {
+    fontSize: 11.5,
+    color: Colors.textMuted,
+    fontWeight: '600',
+  },
+  sensChip: {
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: Radii.sm,
+    backgroundColor: Colors.bgElevated,
+    borderWidth: 1,
+    borderColor: Colors.borderSubtle,
+  },
+  sensChipActive: {
+    borderColor: Colors.borderActive,
+    backgroundColor: Colors.tealGlow,
+  },
+  sensChipText: {
+    fontSize: 11.5,
+    color: Colors.textSecondary,
+    fontWeight: '600',
+  },
   trackpad: {
-    height: 190,
+    height: 200,
     borderRadius: Radii.md,
     borderWidth: 1,
     borderColor: Colors.borderActive,
@@ -204,7 +299,7 @@ const styles = StyleSheet.create({
   },
   btnGrid: {
     flexDirection: 'row',
-    gap: 8,
+    gap: 6,
   },
   padActionBtn: {
     flex: 1,
@@ -217,7 +312,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   padActionText: {
-    fontSize: 12,
+    fontSize: 11.5,
     fontWeight: '600',
     color: Colors.textPrimary,
   },

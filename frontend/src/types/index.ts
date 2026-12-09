@@ -1,4 +1,6 @@
 export type NavSection = 'dashboard' | 'agents' | 'builder' | 'consumption';
+export type BuilderSubTab = 'workspaces' | 'mcp' | 'productivity' | 'mouse';
+export type ConsumptionSubTab = 'system' | 'memory' | 'database' | 'security';
 
 export type VoiceState =
   | 'idle'

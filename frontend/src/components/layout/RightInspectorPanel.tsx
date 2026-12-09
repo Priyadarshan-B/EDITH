@@ -24,6 +24,7 @@ interface RightInspectorPanelProps {
   liveTrace: ReasoningTraceItem[];
   onExportMemory?: () => void;
   onNavigateMemory?: () => void;
+  onCycleRange?: () => void;
   panelWidth?: number;
 }
 
@@ -32,6 +33,7 @@ export const RightInspectorPanel: React.FC<RightInspectorPanelProps> = ({
   liveTrace,
   onExportMemory,
   onNavigateMemory,
+  onCycleRange,
   panelWidth = 310,
 }) => {
   const usage = overview?.usage;
@@ -40,10 +42,11 @@ export const RightInspectorPanel: React.FC<RightInspectorPanelProps> = ({
   const memory = overview?.memory_snapshot;
 
   return (
-    <ScrollView
-      style={[styles.container, {width: panelWidth}]}
-      contentContainerStyle={styles.content}
-      showsVerticalScrollIndicator={false}>
+    <View style={[styles.container, {width: panelWidth, flexGrow: 0, flexShrink: 0}]}>
+      <ScrollView
+        style={styles.scroll}
+        contentContainerStyle={styles.content}
+        showsVerticalScrollIndicator={false}>
       {/* 1. Usage Card */}
       <View style={styles.section}>
         <View style={styles.sectionHeader}>
@@ -51,7 +54,9 @@ export const RightInspectorPanel: React.FC<RightInspectorPanelProps> = ({
             <Gauge size={14} color={Colors.textSecondary} />
             <Text style={styles.sectionTitle}>Usage</Text>
           </View>
-          <Text style={styles.dots}>•••</Text>
+          <Pressable onPress={onCycleRange} style={{padding: 4}}>
+            <Text style={styles.dots}>•••</Text>
+          </Pressable>
         </View>
 
         <SteppedUsageChart
@@ -165,8 +170,8 @@ export const RightInspectorPanel: React.FC<RightInspectorPanelProps> = ({
             <Zap size={14} color={Colors.textSecondary} />
             <Text style={styles.sectionTitle}>Memory Snapshot</Text>
           </View>
-          <Pressable onPress={onExportMemory} style={styles.exportBtn}>
-            <Download size={14} color={Colors.textSecondary} />
+          <Pressable onPress={onExportMemory || onNavigateMemory} style={styles.exportBtn}>
+            <Download size={14} color={Colors.teal} />
           </Pressable>
         </View>
 
@@ -186,7 +191,8 @@ export const RightInspectorPanel: React.FC<RightInspectorPanelProps> = ({
           </View>
         </Pressable>
       </View>
-    </ScrollView>
+      </ScrollView>
+    </View>
   );
 };
 
@@ -195,6 +201,10 @@ const styles = StyleSheet.create({
     backgroundColor: Colors.bgElevated,
     borderLeftWidth: 1,
     borderLeftColor: Colors.borderSubtle,
+    height: '100%',
+  },
+  scroll: {
+    flex: 1,
   },
   content: {
     padding: 16,

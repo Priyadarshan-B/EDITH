@@ -1,5 +1,82 @@
 [
   {
+    "id": "log_1796811546798",
+    "title": "Learned Command Pattern (manage_tasks)",
+    "details": "Captured command 'Add task in DB, name as need to finish EDITH.' for faster local intent routing.",
+    "category": "learned",
+    "timestamp": "2026-12-09 03:49 PM"
+  },
+  {
+    "id": "log_1796811483123",
+    "title": "Distilled Online Knowledge (gemini-2.5-pro)",
+    "details": "Learned from query 'Give me about sports news....' to enrich future offline responses.",
+    "category": "synced",
+    "timestamp": "2026-12-09 03:48 PM"
+  },
+  {
+    "id": "log_1796811446134",
+    "title": "Distilled Online Knowledge (gemini-2.5-pro)",
+    "details": "Learned from query 'Give me the todays news in Tamil Nadu....' to enrich future offline responses.",
+    "category": "synced",
+    "timestamp": "2026-12-09 03:47 PM"
+  },
+  {
+    "id": "log_1796810886784",
+    "title": "Distilled Online Knowledge (mock-edith)",
+    "details": "Learned from query 'Execute system status check....' to enrich future offline responses.",
+    "category": "synced",
+    "timestamp": "2026-12-09 03:38 PM"
+  },
+  {
+    "id": "log_1796807966515",
+    "title": "Distilled Online Knowledge (mock-edith)",
+    "details": "Learned from query 'Execute system status check....' to enrich future offline responses.",
+    "category": "synced",
+    "timestamp": "2026-12-09 02:49 PM"
+  },
+  {
+    "id": "log_1796806084717",
+    "title": "Distilled Online Knowledge (mock-edith)",
+    "details": "Learned from query 'Execute system status check....' to enrich future offline responses.",
+    "category": "synced",
+    "timestamp": "2026-12-09 02:18 PM"
+  },
+  {
+    "id": "log_1796805527958",
+    "title": "Distilled Online Knowledge (mock-edith)",
+    "details": "Learned from query 'Execute system status check....' to enrich future offline responses.",
+    "category": "synced",
+    "timestamp": "2026-12-09 02:08 PM"
+  },
+  {
+    "id": "log_1796801262277",
+    "title": "Distilled Online Knowledge (mock-edith)",
+    "details": "Learned from query 'Execute system status check....' to enrich future offline responses.",
+    "category": "synced",
+    "timestamp": "2026-12-09 12:57 PM"
+  },
+  {
+    "id": "log_1796800080976",
+    "title": "Distilled Online Knowledge (gemini-2.5-pro)",
+    "details": "Learned from query 'ask in my TV today I need to keep biometric at 1:00 p.m....' to enrich future offline responses.",
+    "category": "synced",
+    "timestamp": "2026-12-09 12:38 PM"
+  },
+  {
+    "id": "log_1796800036696",
+    "title": "Distilled Online Knowledge (gemini-2.5-pro)",
+    "details": "Learned from query 'what are the top of you can do now...' to enrich future offline responses.",
+    "category": "synced",
+    "timestamp": "2026-12-09 12:37 PM"
+  },
+  {
+    "id": "log_1796799340856",
+    "title": "Distilled Online Knowledge (mock-edith)",
+    "details": "Learned from query 'Execute system status check....' to enrich future offline responses.",
+    "category": "synced",
+    "timestamp": "2026-12-09 12:25 PM"
+  },
+  {
     "id": "log_1796720000293",
     "title": "Distilled Online Knowledge (mock-edith)",
     "details": "Learned from query 'Execute system status check....' to enrich future offline responses.",

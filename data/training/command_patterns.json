@@ -1,5 +1,195 @@
 [
   {
+    "id": "pat_1796811546758",
+    "prompt": "Add task in DB, name as need to finish EDITH.",
+    "intent_or_tool": "manage_tasks",
+    "source_mode": "desktop_tool",
+    "model_used": "gemma4:e2b",
+    "learned_summary": "Boss, added task '[Dev] in DB, name as need to finish EDITH.' (medium priority) and synced to Google Calendar.",
+    "confidence": 0.95,
+    "timestamp": "2026-12-09 03:49:06 PM"
+  },
+  {
+    "id": "pat_1796811483089",
+    "prompt": "Give me about sports news.",
+    "intent_or_tool": "world_knowledge",
+    "source_mode": "online_cloud",
+    "model_used": "gemini-2.5-pro",
+    "learned_summary": "Hey Boss! \ud83d\udc4b I tried to get you some sports news, but it looks like the search tool got a little speed-bumped and couldn't pull the freshest results right now. \ud83d\ude05 No worries at all! If you want to check something specific,",
+    "confidence": 0.9,
+    "timestamp": "2026-12-09 03:48:03 PM"
+  },
+  {
+    "id": "pat_1796811446098",
+    "prompt": "Give me the todays news in Tamil Nadu.",
+    "intent_or_tool": "world_knowledge",
+    "source_mode": "online_cloud",
+    "model_used": "gemini-2.5-pro",
+    "learned_summary": "Hey Boss! \ud83d\udc4b I totally get you wanting the news from Tamil Nadu. I tried to pull that information for you using my search tool, but it looks like the system hit a little speed-bump and couldn't get the fresh results right",
+    "confidence": 0.9,
+    "timestamp": "2026-12-09 03:47:26 PM"
+  },
+  {
+    "id": "pat_1796811401597",
+    "prompt": "Summarize my active tasks",
+    "intent_or_tool": "assistant_chat",
+    "source_mode": "offline_local",
+    "model_used": "gemma4:e2b",
+    "learned_summary": "Hey Boss! \ud83d\udc4b I'd be happy to summarize your active tasks for you. Could you tell me where I can find this information? Are these tasks stored somewhere specific, like in a to-do list, a project management tool, or maybe a",
+    "confidence": 0.9,
+    "timestamp": "2026-12-09 03:46:41 PM"
+  },
+  {
+    "id": "pat_1796810886750",
+    "prompt": "Execute system status check.",
+    "intent_or_tool": "world_knowledge",
+    "source_mode": "online_cloud",
+    "model_used": "mock-edith",
+    "learned_summary": "Protocol verified. EDITH is standing by.",
+    "confidence": 0.9,
+    "timestamp": "2026-12-09 03:38:06 PM"
+  },
+  {
+    "id": "pat_1796810012811",
+    "prompt": "Hi Edith",
+    "intent_or_tool": "assistant_chat",
+    "source_mode": "offline_local",
+    "model_used": "gemma4:e2b",
+    "learned_summary": "Hey there, Boss! \ud83d\udc4b How can I help you today? What's on your mind?",
+    "confidence": 0.9,
+    "timestamp": "2026-12-09 03:23:32 PM"
+  },
+  {
+    "id": "pat_1796807966491",
+    "prompt": "Execute system status check.",
+    "intent_or_tool": "world_knowledge",
+    "source_mode": "online_cloud",
+    "model_used": "mock-edith",
+    "learned_summary": "Protocol verified. EDITH is standing by.",
+    "confidence": 0.9,
+    "timestamp": "2026-12-09 02:49:26 PM"
+  },
+  {
+    "id": "pat_1796806084717",
+    "prompt": "Execute system status check.",
+    "intent_or_tool": "world_knowledge",
+    "source_mode": "online_cloud",
+    "model_used": "mock-edith",
+    "learned_summary": "Protocol verified. EDITH is standing by.",
+    "confidence": 0.9,
+    "timestamp": "2026-12-09 02:18:04 PM"
+  },
+  {
+    "id": "pat_1796805527928",
+    "prompt": "Execute system status check.",
+    "intent_or_tool": "world_knowledge",
+    "source_mode": "online_cloud",
+    "model_used": "mock-edith",
+    "learned_summary": "Protocol verified. EDITH is standing by.",
+    "confidence": 0.9,
+    "timestamp": "2026-12-09 02:08:47 PM"
+  },
+  {
+    "id": "pat_1796801262255",
+    "prompt": "Execute system status check.",
+    "intent_or_tool": "world_knowledge",
+    "source_mode": "online_cloud",
+    "model_used": "mock-edith",
+    "learned_summary": "Protocol verified. EDITH is standing by.",
+    "confidence": 0.9,
+    "timestamp": "2026-12-09 12:57:42 PM"
+  },
+  {
+    "id": "pat_1796800464329",
+    "prompt": "hey idiot",
+    "intent_or_tool": "assistant_chat",
+    "source_mode": "offline_local",
+    "model_used": "gemma4:e2b",
+    "learned_summary": "Whoa there, Boss! \ud83d\udc4b I hear that tone, but I'm here to be your helpful and friendly assistant, not to get annoyed! \ud83d\ude0a Is everything okay? Did I miss something, or is there something specific I can help you with right now?",
+    "confidence": 0.9,
+    "timestamp": "2026-12-09 12:44:24 PM"
+  },
+  {
+    "id": "pat_1796800223937",
+    "prompt": "okay biometric at 1:00 p.m. today that is a task",
+    "intent_or_tool": "assistant_chat",
+    "source_mode": "offline_local",
+    "model_used": "gemma4:e2b",
+    "learned_summary": "Understood, Boss! So, the task is: **Complete biometric screening at 1:00 PM today.** I've added that right into your active tasks list! \ud83d\udd14 I'll make sure you get a reminder so you don't miss it. Does that sound right, Bo",
+    "confidence": 0.9,
+    "timestamp": "2026-12-09 12:40:23 PM"
+  },
+  {
+    "id": "pat_1796800124614",
+    "prompt": "no had a task not on TV",
+    "intent_or_tool": "assistant_chat",
+    "source_mode": "offline_local",
+    "model_used": "gemma4:e2b",
+    "learned_summary": "Ah, my apologies, Boss! I completely misunderstood. So, there's a task you need to complete, and it's not related to the TV. Could you tell me a little more about this task? For example: * **What is the task?** (What nee",
+    "confidence": 0.9,
+    "timestamp": "2026-12-09 12:38:44 PM"
+  },
+  {
+    "id": "pat_1796800080954",
+    "prompt": "ask in my TV today I need to keep biometric at 1:00 p.m.",
+    "intent_or_tool": "world_knowledge",
+    "source_mode": "online_cloud",
+    "model_used": "gemini-2.5-pro",
+    "learned_summary": "Got it, Boss! Just to make sure I've got all the details straight\u2014you want me to ask on your TV today that you need to do biometric screening at 1:00 PM, right? Should I set a reminder or notification for you so it pops ",
+    "confidence": 0.9,
+    "timestamp": "2026-12-09 12:38:00 PM"
+  },
+  {
+    "id": "pat_1796800036671",
+    "prompt": "what are the top of you can do now",
+    "intent_or_tool": "world_knowledge",
+    "source_mode": "online_cloud",
+    "model_used": "gemini-2.5-pro",
+    "learned_summary": "Hey Boss! Think of me as your digital right-hand person. Right now, I can help you with a whole bunch of things to make your life easier: 1. **Answering questions & brainstorming:** Need an idea, a recipe, or a quick exp",
+    "confidence": 0.9,
+    "timestamp": "2026-12-09 12:37:16 PM"
+  },
+  {
+    "id": "pat_1796799997345",
+    "prompt": "hey idiot",
+    "intent_or_tool": "assistant_chat",
+    "source_mode": "offline_local",
+    "model_used": "gemma4:e2b",
+    "learned_summary": "Whoa there, Boss! \ud83d\udc4b I hear that tone, but I'm here to be your helpful and friendly assistant, not to get annoyed! \ud83d\ude0a Is everything okay? Did I miss something, or is there something specific I can help you with right now? ",
+    "confidence": 0.9,
+    "timestamp": "2026-12-09 12:36:37 PM"
+  },
+  {
+    "id": "pat_1796799922985",
+    "prompt": "Summarize my active tasks",
+    "intent_or_tool": "assistant_chat",
+    "source_mode": "offline_local",
+    "model_used": "gemma4:e2b",
+    "learned_summary": "Hey Boss! \ud83d\udc4b I'd be happy to give you a rundown of your active tasks. Just to make sure I pull up exactly what you need, are you asking for tasks from a specific project, a list you might have saved somewhere, or maybe ta",
+    "confidence": 0.9,
+    "timestamp": "2026-12-09 12:35:22 PM"
+  },
+  {
+    "id": "pat_1796799340828",
+    "prompt": "Execute system status check.",
+    "intent_or_tool": "world_knowledge",
+    "source_mode": "online_cloud",
+    "model_used": "mock-edith",
+    "learned_summary": "Protocol verified. EDITH is standing by.",
+    "confidence": 0.9,
+    "timestamp": "2026-12-09 12:25:40 PM"
+  },
+  {
+    "id": "pat_1796797645815",
+    "prompt": "System status",
+    "intent_or_tool": "assistant_chat",
+    "source_mode": "offline_local",
+    "model_used": "gemma4:e2b",
+    "learned_summary": "Hey Boss! \ud83d\udc4b My system status is looking absolutely fantastic! Everything is running smoothly, and I'm fully charged and ready to tackle whatever you throw my way. Think of me as a perfectly tuned engine, ready to go! Is ",
+    "confidence": 0.9,
+    "timestamp": "2026-12-09 11:57:25 AM"
+  },
+  {
     "id": "pat_1796720000250",
     "prompt": "Execute system status check.",
     "intent_or_tool": "world_knowledge",

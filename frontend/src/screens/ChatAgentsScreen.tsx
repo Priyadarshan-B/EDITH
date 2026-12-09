@@ -1,5 +1,7 @@
-import React, {useEffect, useRef, useState} from 'react';
+import React, {useCallback, useEffect, useRef, useState} from 'react';
 import {
+  KeyboardAvoidingView,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -10,6 +12,7 @@ import {
 import {FlashList} from '@shopify/flash-list';
 import {useQuery, useQueryClient} from '@tanstack/react-query';
 import {
+  AudioLines,
   Cpu,
   MessageSquare,
   Mic,
@@ -20,6 +23,7 @@ import {
   Trash2,
   Volume2,
   VolumeX,
+  WifiOff,
 } from 'lucide-react-native';
 import {Colors, Radii, Typography} from '../theme/tokens';
 import {useResponsiveLayout} from '../theme/styles';
@@ -28,51 +32,85 @@ import {wsClient} from '../api/ws';
 import {queryKeys} from '../api/queryClient';
 import {useChatStore} from '../stores/chatStore';
 import {useVoiceStore} from '../stores/voiceStore';
+import {useSystemStore} from '../stores/systemStore';
 import {ChatMessage} from '../types';
 import {ParticleOrb} from '../components/ui/ParticleOrb';
 import {LiveWaveform} from '../components/ui/LiveWaveform';
 import {GlassCard} from '../components/ui/GlassCard';
+import {
+  speakSpokenResponse,
+  startPhoneListening,
+  stopPhoneListening,
+  stopSpeaking,
+  SttEngineMode,
+  subscribeVoiceEvents,
+} from '../utils/voiceBridge';
 
-export const ChatAgentsScreen: React.FC = () => {
+interface ChatAgentsScreenProps {
+  onOpenServerSettings?: () => void;
+}
+
+export const ChatAgentsScreen: React.FC<ChatAgentsScreenProps> = ({
+  onOpenServerSettings,
+}) => {
   const {isMobile} = useResponsiveLayout();
   const qc = useQueryClient();
   const [input, setInput] = useState('');
+  const [partialSpeech, setPartialSpeech] = useState('');
   const [showSidebar, setShowSidebar] = useState(!isMobile);
   const [showModels, setShowModels] = useState(false);
+  const [showVoicePacks, setShowVoicePacks] = useState(false);
+  const [handsFree, setHandsFree] = useState(false);
+  const [sttMode, setSttMode] = useState<SttEngineMode>('whisper');
+  const [voiceError, setVoiceError] = useState<string | null>(null);
+  const [offlineDismissed, setOfflineDismissed] = useState(false);
+
   const abortRef = useRef<(() => void) | null>(null);
   const listRef = useRef<FlashList<ChatMessage>>(null);
+  const handsFreeRef = useRef(handsFree);
+  handsFreeRef.current = handsFree;
 
-  const {
-    messages,
-    activeConversationId,
-    isStreaming,
-    activeModel,
-    setActiveConversationId,
-    setMessages,
-    addMessage,
-    appendStreamToken,
-    finishStreaming,
-    setActiveModel,
-    clearMessages,
-  } = useChatStore();
+  const isConnected = useSystemStore(s => s.isConnected);
+  const messages = useChatStore(s => s.messages);
+  const activeConversationId = useChatStore(s => s.activeConversationId);
+  const isStreaming = useChatStore(s => s.isStreaming);
+  const activeModel = useChatStore(s => s.activeModel);
+  const setActiveConversationId = useChatStore(s => s.setActiveConversationId);
+  const setMessages = useChatStore(s => s.setMessages);
+  const addMessage = useChatStore(s => s.addMessage);
+  const appendStreamToken = useChatStore(s => s.appendStreamToken);
+  const finishStreaming = useChatStore(s => s.finishStreaming);
+  const setActiveModel = useChatStore(s => s.setActiveModel);
+  const clearMessages = useChatStore(s => s.clearMessages);
 
-  const {
-    state: voiceState,
-    wakeWordEnabled,
-    ttsEnabled,
-    audioLevel,
-    setWakeWordEnabled,
-    setTtsEnabled,
-  } = useVoiceStore();
+  const voiceState = useVoiceStore(s => s.state);
+  const wakeWordEnabled = useVoiceStore(s => s.wakeWordEnabled);
+  const ttsEnabled = useVoiceStore(s => s.ttsEnabled);
+  const voicePack = useVoiceStore(s => s.voicePack);
+  const voiceRate = useVoiceStore(s => s.voiceRate);
+  const setVoiceState = useVoiceStore(s => s.setState);
+  const setAudioLevel = useVoiceStore(s => s.setAudioLevel);
+  const setWakeWordEnabled = useVoiceStore(s => s.setWakeWordEnabled);
+  const setTtsEnabled = useVoiceStore(s => s.setTtsEnabled);
+  const setVoicePack = useVoiceStore(s => s.setVoicePack);
+  const setVoiceRate = useVoiceStore(s => s.setVoiceRate);
 
   const {data: conversations = []} = useQuery({
     queryKey: queryKeys.conversations,
     queryFn: () => api.getConversations(30, 0),
+    enabled: isConnected,
   });
 
   const {data: modelsData} = useQuery({
     queryKey: queryKeys.models,
     queryFn: () => api.getModels(),
+    enabled: isConnected,
+  });
+
+  const {data: voicePacksData} = useQuery({
+    queryKey: ['voice-packs'],
+    queryFn: () => api.getVoicePacks(),
+    enabled: isConnected,
   });
 
   useEffect(() => {
@@ -80,6 +118,134 @@ export const ChatAgentsScreen: React.FC = () => {
       setActiveModel(modelsData.active_model);
     }
   }, [modelsData?.active_model, setActiveModel]);
+
+  const speakOutLoud = useCallback(
+    (text: string) => {
+      const clean = text.trim();
+      if (!clean) return;
+      const vs = useVoiceStore.getState();
+      if (Platform.OS === 'android' || Platform.OS === 'web') {
+        speakSpokenResponse(clean, vs.voicePack, vs.voiceRate);
+      } else {
+        wsClient.send('SYNTHESIZE_AND_PLAY', {text: clean});
+      }
+    },
+    [],
+  );
+
+  const sendMessageText = useCallback(
+    (rawText: string) => {
+      const text = rawText.trim();
+      if (!text || useChatStore.getState().isStreaming) return;
+
+      const currentMsgs = useChatStore.getState().messages;
+      const convIdNow = useChatStore.getState().activeConversationId;
+      const modelNow = useChatStore.getState().activeModel;
+
+      const historyPayload = [
+        ...currentMsgs.map(m => ({role: m.role, content: m.content})),
+        {role: 'user', content: text},
+      ];
+
+      stopSpeaking();
+      addMessage({role: 'user', content: text});
+      addMessage({
+        role: 'assistant',
+        content: '',
+        modelUsed: modelNow,
+        isStreaming: true,
+      });
+
+      abortRef.current = api.streamChat(
+        historyPayload,
+        convIdNow,
+        convId => {
+          if (convId && !useChatStore.getState().activeConversationId) {
+            setActiveConversationId(convId);
+          }
+        },
+        token => appendStreamToken(token),
+        (convId, spokenText) => {
+          finishStreaming();
+          abortRef.current = null;
+          if (convId) {
+            setActiveConversationId(convId);
+            qc.invalidateQueries({queryKey: queryKeys.conversations});
+            qc.invalidateQueries({queryKey: queryKeys.dashboard('today')});
+          }
+
+          // Dual-response handling: speak the clean spoken_text while chat shows full text
+          const latestMsgs = useChatStore.getState().messages;
+          const lastAssistant = latestMsgs[latestMsgs.length - 1];
+          const textToSpeak =
+            spokenText?.trim() || lastAssistant?.content?.slice(0, 280) || '';
+          if (useVoiceStore.getState().ttsEnabled && textToSpeak) {
+            speakOutLoud(textToSpeak);
+          }
+        },
+        err => {
+          appendStreamToken(`\n[Error: ${err}]`);
+          finishStreaming();
+          abortRef.current = null;
+        },
+      );
+    },
+    [
+      addMessage,
+      appendStreamToken,
+      finishStreaming,
+      qc,
+      setActiveConversationId,
+      speakOutLoud,
+    ],
+  );
+
+  // Subscribe to native Android STT / TTS events
+  useEffect(() => {
+    const unsub = subscribeVoiceEvents({
+      onStart: () => {
+        setVoiceError(null);
+        setVoiceState('listening');
+      },
+      onRms: lvl => setAudioLevel(lvl),
+      onPartial: txt => setPartialSpeech(txt),
+      onResult: txt => {
+        setPartialSpeech('');
+        setAudioLevel(0);
+        setVoiceState('processing');
+        sendMessageText(txt);
+      },
+      onEnd: () => {
+        setAudioLevel(0);
+        if (useVoiceStore.getState().state === 'listening') {
+          setVoiceState('idle');
+        }
+      },
+      onError: msg => {
+        setPartialSpeech('');
+        setAudioLevel(0);
+        setVoiceState('idle');
+        if (!msg.toLowerCase().includes('no speech')) {
+          setVoiceError(msg);
+        }
+      },
+      onSpeakStart: () => setVoiceState('speaking'),
+      onSpeakDone: () => {
+        setAudioLevel(0);
+        setVoiceState('idle');
+        if (handsFreeRef.current && Platform.OS === 'android') {
+          setTimeout(() => {
+            if (handsFreeRef.current) {
+              startPhoneListening(sttMode, useSystemStore.getState().isConnected).catch(
+                () => {},
+              );
+            }
+          }, 350);
+        }
+      },
+    });
+    return unsub;
+  }, [sendMessageText, setAudioLevel, setVoiceState, sttMode]);
 
   const loadConversation = async (convId: string) => {
     setActiveConversationId(convId);
@@ -115,50 +281,34 @@ export const ChatAgentsScreen: React.FC = () => {
     const text = input.trim();
     if (!text || isStreaming) return;
     setInput('');
-
-    const historyPayload = [
-      ...messages.map(m => ({role: m.role, content: m.content})),
-      {role: 'user', content: text},
-    ];
-
-    addMessage({role: 'user', content: text});
-    addMessage({
-      role: 'assistant',
-      content: '',
-      modelUsed: activeModel,
-      isStreaming: true,
-    });
-
-    abortRef.current = api.streamChat(
-      historyPayload,
-      activeConversationId,
-      convId => {
-        if (convId && !activeConversationId) {
-          setActiveConversationId(convId);
-        }
-      },
-      token => appendStreamToken(token),
-      convId => {
-        finishStreaming();
-        abortRef.current = null;
-        if (convId) {
-          setActiveConversationId(convId);
-          qc.invalidateQueries({queryKey: queryKeys.conversations});
-          qc.invalidateQueries({queryKey: queryKeys.dashboard('today')});
-        }
-      },
-      err => {
-        appendStreamToken(`\n[Error: ${err}]`);
-        finishStreaming();
-        abortRef.current = null;
-      },
-    );
+    sendMessageText(text);
   };
 
   const handleStopStream = () => {
     abortRef.current?.();
     abortRef.current = null;
     finishStreaming();
+  };
+
+  const handleMicPress = async () => {
+    setVoiceError(null);
+    if (Platform.OS === 'android' || Platform.OS === 'web') {
+      if (voiceState === 'listening') {
+        await stopPhoneListening();
+        setVoiceState('idle');
+      } else {
+        stopSpeaking();
+        try {
+          await startPhoneListening(sttMode, isConnected, 'en-US');
+        } catch (err: any) {
+          setVoiceError(err?.message || 'Microphone unavailable');
+        }
+      }
+    } else {
+      const next = !wakeWordEnabled;
+      setWakeWordEnabled(next);
+      wsClient.send('SET_WAKE_WORD_ENABLED', {enabled: next});
+    }
   };
 
   const handleSwitchModel = async (name: string, provider?: string) => {
@@ -170,10 +320,19 @@ export const ChatAgentsScreen: React.FC = () => {
     } catch {}
   };
 
-  const toggleWakeWord = () => {
-    const next = !wakeWordEnabled;
-    setWakeWordEnabled(next);
-    wsClient.send('SET_WAKE_WORD', {enabled: next});
+  const handleSelectVoicePack = async (packId: string) => {
+    setShowVoicePacks(false);
+    setVoicePack(packId);
+    try {
+      await api.updateVoiceSettings(packId, voiceRate);
+    } catch {}
+  };
+
+  const handleSelectVoiceRate = async (nextRate: number) => {
+    setVoiceRate(nextRate);
+    try {
+      await api.updateVoiceSettings(voicePack, nextRate);
+    } catch {}
   };
 
   const allModels = [
@@ -182,21 +341,33 @@ export const ChatAgentsScreen: React.FC = () => {
   ];
 
   return (
-    <View style={styles.root}>
+    <KeyboardAvoidingView
+      style={styles.root}
+      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+      keyboardVerticalOffset={54}>
       {/* Conversations Sidebar */}
       {showSidebar && (
         <View style={[styles.sidebar, isMobile && styles.sidebarMobile]}>
           <View style={styles.sidebarHeader}>
             <Text style={Typography.label}>CONVERSATIONS</Text>
-            <Pressable
-              onPress={() => {
-                clearMessages();
-                if (isMobile) setShowSidebar(false);
-              }}
-              style={styles.newChatBtn}>
-              <Plus size={13} color={Colors.teal} />
-              <Text style={styles.newChatText}>New</Text>
-            </Pressable>
+            <View style={styles.sidebarHeaderBtns}>
+              <Pressable
+                onPress={() => {
+                  clearMessages();
+                  if (isMobile) setShowSidebar(false);
+                }}
+                style={styles.newChatBtn}>
+                <Plus size={13} color={Colors.teal} />
+                <Text style={styles.newChatText}>New</Text>
+              </Pressable>
+              {isMobile && (
+                <Pressable
+                  onPress={() => setShowSidebar(false)}
+                  style={styles.closeDrawerBtn}>
+                  <Text style={styles.closeDrawerText}>Done</Text>
+                </Pressable>
+              )}
+            </View>
           </View>
 
           <FlashList
@@ -238,39 +409,60 @@ export const ChatAgentsScreen: React.FC = () => {
       <View style={styles.chatArea}>
         {/* Top Controls Strip */}
         <View style={styles.chatToolbar}>
-          <View style={styles.toolbarLeft}>
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.toolbarScroll}>
             <Pressable
               onPress={() => setShowSidebar(s => !s)}
               style={styles.pillBtn}>
               <MessageSquare size={13} color={Colors.teal} />
               <Text style={styles.pillText}>
-                {showSidebar ? 'Hide Chats' : 'Chats'}
+                {showSidebar ? 'Hide' : 'Chats'}
               </Text>
             </Pressable>
 
             <Pressable
-              onPress={() => setShowModels(m => !m)}
+              onPress={() => {
+                setShowModels(m => !m);
+                setShowVoicePacks(false);
+              }}
               style={styles.pillBtn}>
               <Cpu size={13} color={Colors.cyan} />
-              <Text style={styles.pillText}>{activeModel}</Text>
+              <Text numberOfLines={1} style={styles.pillText}>
+                {activeModel}
+              </Text>
             </Pressable>
-          </View>
 
-          <View style={styles.toolbarRight}>
-            <LiveWaveform
-              active={voiceState === 'listening' || voiceState === 'speaking'}
-              audioLevel={audioLevel}
-              bars={10}
-            />
-            <Pressable onPress={toggleWakeWord} style={styles.iconPill}>
-              {wakeWordEnabled ? (
-                <Mic size={14} color={Colors.teal} />
-              ) : (
-                <MicOff size={14} color={Colors.textMuted} />
-              )}
-            </Pressable>
             <Pressable
-              onPress={() => setTtsEnabled(!ttsEnabled)}
+              onPress={() => {
+                setShowVoicePacks(v => !v);
+                setShowModels(false);
+              }}
+              style={[styles.pillBtn, showVoicePacks && styles.pillBtnActive]}>
+              <AudioLines size={13} color={Colors.teal} />
+              <Text style={styles.pillText}>
+                {sttMode === 'whisper' ? 'Whisper STT' : 'Device STT'}
+              </Text>
+            </Pressable>
+
+            <Pressable
+              onPress={() => setHandsFree(h => !h)}
+              style={[styles.pillBtn, handsFree && styles.pillBtnActive]}>
+              <Text
+                style={[
+                  styles.pillText,
+                  handsFree && {color: Colors.teal, fontWeight: '700'},
+                ]}>
+                {handsFree ? 'Hands-Free ON' : 'Hands-Free'}
+              </Text>
+            </Pressable>
+
+            <Pressable
+              onPress={() => {
+                if (ttsEnabled) stopSpeaking();
+                setTtsEnabled(!ttsEnabled);
+              }}
               style={styles.iconPill}>
               {ttsEnabled ? (
                 <Volume2 size={14} color={Colors.teal} />
@@ -278,8 +470,25 @@ export const ChatAgentsScreen: React.FC = () => {
                 <VolumeX size={14} color={Colors.textMuted} />
               )}
             </Pressable>
-          </View>
+          </ScrollView>
         </View>
+
+        {/* Offline Banner (dismissible) */}
+        {!isConnected && !offlineDismissed && (
+          <View style={styles.offlineBanner}>
+            <Pressable
+              onPress={onOpenServerSettings}
+              style={{flex: 1, flexDirection: 'row', alignItems: 'center', gap: 8}}>
+              <WifiOff size={14} color={Colors.red} />
+              <Text style={styles.offlineText}>
+                Backend offline — tap to configure Server IP
+              </Text>
+            </Pressable>
+            <Pressable onPress={() => setOfflineDismissed(true)} style={{padding: 4}}>
+              <Text style={{color: Colors.red, fontSize: 12, fontWeight: '700'}}>✕</Text>
+            </Pressable>
+          </View>
+        )}
 
         {/* Inline Model Picker */}
         {showModels && (
@@ -311,21 +520,127 @@ export const ChatAgentsScreen: React.FC = () => {
           </ScrollView>
         )}
 
+        {/* Inline Voice Engine, Speed & Pack Picker */}
+        {showVoicePacks && (
+          <View style={styles.voiceDrawer}>
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={styles.modelStripContent}>
+              <Pressable
+                onPress={() => setSttMode('whisper')}
+                style={[
+                  styles.modelChip,
+                  sttMode === 'whisper' && styles.modelChipSelected,
+                ]}>
+                <Text
+                  style={[
+                    styles.modelChipText,
+                    sttMode === 'whisper' && {color: Colors.teal},
+                  ]}>
+                  STT: Whisper AI
+                </Text>
+              </Pressable>
+              <Pressable
+                onPress={() => setSttMode('device')}
+                style={[
+                  styles.modelChip,
+                  sttMode === 'device' && styles.modelChipSelected,
+                ]}>
+                <Text
+                  style={[
+                    styles.modelChipText,
+                    sttMode === 'device' && {color: Colors.teal},
+                  ]}>
+                  STT: Device
+                </Text>
+              </Pressable>
+              {[0.85, 1.0, 1.15, 1.25].map(rate => (
+                <Pressable
+                  key={rate}
+                  onPress={() => handleSelectVoiceRate(rate)}
+                  style={[
+                    styles.modelChip,
+                    Math.abs(voiceRate - rate) < 0.05 && styles.modelChipSelected,
+                  ]}>
+                  <Text
+                    style={[
+                      styles.modelChipText,
+                      Math.abs(voiceRate - rate) < 0.05 && {color: Colors.teal},
+                    ]}>
+                    {rate}x
+                  </Text>
+                </Pressable>
+              ))}
+              {(voicePacksData?.packs || []).map(pack => {
+                const selected = pack.id === voicePack;
+                return (
+                  <Pressable
+                    key={pack.id}
+                    onPress={() => handleSelectVoicePack(pack.id)}
+                    style={[
+                      styles.modelChip,
+                      selected && styles.modelChipSelected,
+                    ]}>
+                    <Text
+                      style={[
+                        styles.modelChipText,
+                        selected && {color: Colors.teal},
+                      ]}>
+                      {pack.name}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </ScrollView>
+          </View>
+        )}
+
+        {/* Live Voice Status Strip */}
+        {(voiceState === 'listening' ||
+          voiceState === 'speaking' ||
+          voiceError) && (
+          <View style={styles.voiceBanner}>
+            <LiveWaveform
+              active={voiceState === 'listening' || voiceState === 'speaking'}
+              reactiveAudio
+              bars={14}
+            />
+            <Text numberOfLines={1} style={styles.voiceBannerText}>
+              {voiceError
+                ? voiceError
+                : voiceState === 'listening'
+                  ? partialSpeech ||
+                    (sttMode === 'whisper'
+                      ? 'Recording for Whisper STT... tap Mic to stop'
+                      : 'Listening... speak now')
+                  : 'EDITH is speaking...'}
+            </Text>
+            {voiceState === 'speaking' && (
+              <Pressable onPress={stopSpeaking} style={styles.stopSpeakBtn}>
+                <Text style={styles.stopSpeakText}>Stop</Text>
+              </Pressable>
+            )}
+          </View>
+        )}
+
         {/* Messages or Empty Neural Core */}
         {messages.length === 0 ? (
-          <View style={styles.emptyWrap}>
+          <ScrollView
+            contentContainerStyle={styles.emptyWrap}
+            showsVerticalScrollIndicator={false}>
             <ParticleOrb
-              size={150}
+              size={isMobile ? 124 : 150}
               variant={
                 voiceState === 'speaking' || voiceState === 'listening'
                   ? voiceState
                   : 'active'
               }
-              audioLevel={audioLevel}
+              reactiveAudio
             />
             <Text style={styles.emptyTitle}>EDITH Neural Link Ready</Text>
             <Text style={styles.emptySub}>
-              Ask anything, trigger MCP tools, inspect workspaces, or speak via wake-word.
+              Say "Hey EDITH" with Whisper STT or type below. Replies update both chat and voice.
             </Text>
             <View style={styles.quickPrompts}>
               {[
@@ -335,13 +650,13 @@ export const ChatAgentsScreen: React.FC = () => {
               ].map(prompt => (
                 <Pressable
                   key={prompt}
-                  onPress={() => setInput(prompt)}
+                  onPress={() => sendMessageText(prompt)}
                   style={styles.quickChip}>
                   <Text style={styles.quickChipText}>{prompt}</Text>
                 </Pressable>
               ))}
             </View>
-          </View>
+          </ScrollView>
         ) : (
           <FlashList
             ref={listRef}
@@ -368,8 +683,17 @@ export const ChatAgentsScreen: React.FC = () => {
                     ]}>
                     <View style={styles.msgMetaRow}>
                       <Text style={styles.msgRole}>
-                        {isUser ? 'YOU' : `EDITH • ${item.modelUsed || activeModel}`}
+                        {isUser
+                          ? 'YOU'
+                          : `EDITH • ${item.modelUsed || activeModel}`}
                       </Text>
+                      {!isUser && !item.isStreaming && item.content ? (
+                        <Pressable
+                          onPress={() => speakOutLoud(item.content.slice(0, 500))}
+                          style={{padding: 2}}>
+                          <Volume2 size={13} color={Colors.teal} />
+                        </Pressable>
+                      ) : null}
                       {item.isStreaming && (
                         <Text style={styles.streamingTag}>STREAMING</Text>
                       )}
@@ -384,17 +708,31 @@ export const ChatAgentsScreen: React.FC = () => {
           />
         )}
 
-        {/* Composer */}
+        {/* Composer with Push-to-Talk Mic */}
         <View style={styles.composerRow}>
+          <Pressable
+            onPress={handleMicPress}
+            style={[
+              styles.micBtn,
+              voiceState === 'listening' && styles.micBtnActive,
+            ]}>
+            {voiceState === 'listening' ? (
+              <MicOff size={17} color={Colors.bgBase} />
+            ) : (
+              <Mic size={17} color={Colors.teal} />
+            )}
+          </Pressable>
+
           <TextInput
             value={input}
             onChangeText={setInput}
-            placeholder="Message EDITH or run a command..."
+            placeholder="Message EDITH or tap Mic..."
             placeholderTextColor={Colors.textDim}
             multiline
             onSubmitEditing={handleSend}
             style={styles.composerInput}
           />
+
           {isStreaming ? (
             <Pressable onPress={handleStopStream} style={styles.stopBtn}>
               <Square size={15} color={Colors.red} />
@@ -406,7 +744,7 @@ export const ChatAgentsScreen: React.FC = () => {
           )}
         </View>
       </View>
-    </View>
+    </KeyboardAvoidingView>
   );
 };
 
@@ -427,8 +765,10 @@ const styles = StyleSheet.create({
     left: 0,
     top: 0,
     bottom: 0,
-    zIndex: 20,
-    width: 260,
+    zIndex: 30,
+    width: '82%',
+    maxWidth: 300,
+    elevation: 12,
   },
   sidebarHeader: {
     flexDirection: 'row',
@@ -437,6 +777,11 @@ const styles = StyleSheet.create({
     padding: 12,
     borderBottomWidth: 1,
     borderBottomColor: Colors.borderSubtle,
+  },
+  sidebarHeaderBtns: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
   },
   newChatBtn: {
     flexDirection: 'row',
@@ -454,6 +799,15 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     color: Colors.teal,
   },
+  closeDrawerBtn: {
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+  },
+  closeDrawerText: {
+    fontSize: 12,
+    color: Colors.textSecondary,
+    fontWeight: '600',
+  },
   convItem: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -467,6 +821,7 @@ const styles = StyleSheet.create({
   },
   convTextCol: {
     flex: 1,
+    minWidth: 0,
     gap: 2,
   },
   convTitle: {
@@ -485,22 +840,13 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   chatToolbar: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: 14,
-    paddingVertical: 10,
     borderBottomWidth: 1,
     borderBottomColor: Colors.borderSubtle,
     backgroundColor: Colors.bgElevated,
+    paddingVertical: 8,
   },
-  toolbarLeft: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-  },
-  toolbarRight: {
-    flexDirection: 'row',
+  toolbarScroll: {
+    paddingHorizontal: 12,
     alignItems: 'center',
     gap: 8,
   },
@@ -514,6 +860,10 @@ const styles = StyleSheet.create({
     backgroundColor: Colors.bgCard,
     borderWidth: 1,
     borderColor: Colors.borderSubtle,
+  },
+  pillBtnActive: {
+    borderColor: Colors.borderActive,
+    backgroundColor: Colors.tealGlow,
   },
   pillText: {
     fontSize: 12,
@@ -530,11 +880,34 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
+  offlineBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    backgroundColor: Colors.redDim,
+    borderBottomWidth: 1,
+    borderBottomColor: Colors.borderDanger,
+  },
+  offlineText: {
+    flex: 1,
+    fontSize: 11.5,
+    color: Colors.red,
+    fontWeight: '600',
+  },
   modelStrip: {
     maxHeight: 44,
     borderBottomWidth: 1,
     borderBottomColor: Colors.borderSubtle,
     backgroundColor: Colors.bgElevated,
+  },
+  voiceDrawer: {
+    height: 44,
+    borderBottomWidth: 1,
+    borderBottomColor: Colors.borderSubtle,
+    backgroundColor: Colors.bgElevated,
+    justifyContent: 'center',
   },
   modelStripContent: {
     paddingHorizontal: 14,
@@ -558,15 +931,45 @@ const styles = StyleSheet.create({
     color: Colors.textSecondary,
     fontWeight: '500',
   },
-  emptyWrap: {
+  voiceBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    backgroundColor: 'rgba(45, 212, 191, 0.08)',
+    borderBottomWidth: 1,
+    borderBottomColor: Colors.borderActive,
+  },
+  voiceBannerText: {
     flex: 1,
+    minWidth: 0,
+    fontSize: 12,
+    color: Colors.teal,
+    fontWeight: '500',
+  },
+  stopSpeakBtn: {
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: Radii.sm,
+    backgroundColor: Colors.redDim,
+    borderWidth: 1,
+    borderColor: Colors.borderDanger,
+  },
+  stopSpeakText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: Colors.red,
+  },
+  emptyWrap: {
+    flexGrow: 1,
     alignItems: 'center',
     justifyContent: 'center',
-    padding: 24,
+    padding: 20,
     gap: 10,
   },
   emptyTitle: {
-    fontSize: 18,
+    fontSize: 17,
     fontWeight: '600',
     color: Colors.textPrimary,
   },
@@ -609,7 +1012,7 @@ const styles = StyleSheet.create({
     justifyContent: 'flex-start',
   },
   msgBubble: {
-    maxWidth: '84%',
+    maxWidth: '88%',
     padding: 12,
     gap: 5,
   },
@@ -644,14 +1047,28 @@ const styles = StyleSheet.create({
   composerRow: {
     flexDirection: 'row',
     alignItems: 'flex-end',
-    gap: 10,
-    padding: 12,
+    gap: 8,
+    padding: 10,
     borderTopWidth: 1,
     borderTopColor: Colors.borderSubtle,
     backgroundColor: Colors.bgElevated,
   },
+  micBtn: {
+    width: 40,
+    height: 40,
+    borderRadius: Radii.md,
+    backgroundColor: Colors.bgCard,
+    borderWidth: 1,
+    borderColor: Colors.borderActive,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  micBtnActive: {
+    backgroundColor: Colors.teal,
+  },
   composerInput: {
     flex: 1,
+    minWidth: 0,
     minHeight: 40,
     maxHeight: 110,
     backgroundColor: Colors.bgCard,

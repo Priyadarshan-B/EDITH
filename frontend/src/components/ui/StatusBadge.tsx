@@ -1,12 +1,5 @@
-import React, {useEffect} from 'react';
-import {StyleSheet, Text, View} from 'react-native';
-import Animated, {
-  useAnimatedStyle,
-  useSharedValue,
-  withRepeat,
-  withSequence,
-  withTiming,
-} from 'react-native-reanimated';
+import React, {useEffect, useRef} from 'react';
+import {Animated, Platform, StyleSheet, Text, View} from 'react-native';
 import {Activity, AlertTriangle, Pause} from 'lucide-react-native';
 import {Colors, Radii} from '../../theme/tokens';
 
@@ -16,38 +9,42 @@ interface StatusBadgeProps {
 
 export const StatusBadge: React.FC<StatusBadgeProps> = ({status}) => {
   const normalized = status.toUpperCase();
-  const pulse = useSharedValue(1);
+  const isRunning = normalized === 'RUNNING';
+  const isFailed = normalized === 'FAILED';
+  const isLive = normalized === 'LIVE';
+  const pulse = useRef(new Animated.Value(1)).current;
 
   useEffect(() => {
-    if (normalized === 'RUNNING' || normalized === 'LIVE') {
-      pulse.value = withRepeat(
-        withSequence(
-          withTiming(0.45, {duration: 900}),
-          withTiming(1, {duration: 900}),
-        ),
-        -1,
-        false,
-      );
-    } else {
-      pulse.value = 1;
+    if (!isLive && !isRunning) {
+      pulse.setValue(1);
+      return;
     }
-  }, [normalized, pulse]);
+    const anim = Animated.loop(
+      Animated.sequence([
+        Animated.timing(pulse, {
+          toValue: 0.45,
+          duration: 900,
+          useNativeDriver: Platform.OS !== 'web',
+        }),
+        Animated.timing(pulse, {
+          toValue: 1,
+          duration: 900,
+          useNativeDriver: Platform.OS !== 'web',
+        }),
+      ]),
+    );
+    anim.start();
+    return () => anim.stop();
+  }, [isLive, isRunning, pulse]);
 
-  const pulseStyle = useAnimatedStyle(() => ({
-    opacity: pulse.value,
-  }));
-
-  if (normalized === 'LIVE') {
+  if (isLive) {
     return (
       <View style={styles.liveRow}>
-        <Animated.View style={[styles.liveDot, pulseStyle]} />
+        <Animated.View style={[styles.liveDot, {opacity: pulse}]} />
         <Text style={styles.liveText}>LIVE</Text>
       </View>
     );
   }
-
-  const isRunning = normalized === 'RUNNING';
-  const isFailed = normalized === 'FAILED';
 
   const bg = isRunning
     ? 'rgba(45, 212, 191, 0.14)'
@@ -69,7 +66,7 @@ export const StatusBadge: React.FC<StatusBadgeProps> = ({status}) => {
 
   return (
     <View style={[styles.badge, {backgroundColor: bg, borderColor: border}]}>
-      <Animated.View style={pulseStyle}>
+      <Animated.View style={{opacity: pulse}}>
         {isRunning ? (
           <Activity size={11} color={fg} />
         ) : isFailed ? (

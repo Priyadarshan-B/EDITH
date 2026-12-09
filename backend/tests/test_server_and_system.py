@@ -145,4 +145,47 @@ def test_dashboard_overview_and_trace_endpoints(client):
     assert isinstance(trace_res.json(), list)
 
 
+def test_stt_edith_transcript_normalization():
+    """Verify phonetic misrecognitions of EDITH normalize cleanly."""
+    from voice_worker.stt import normalize_edith_transcript
+
+    assert normalize_edith_transcript("hey idiot run diagnostics") == "hey EDITH run diagnostics"
+    assert normalize_edith_transcript("Hi edit open tasks") == "Hi EDITH open tasks"
+    assert normalize_edith_transcript("edith status") == "EDITH status"
+
+
+def test_voice_transcribe_endpoint_import_and_wav_handling(client):
+    """Verify /api/v1/voice/transcribe imports voice_worker cleanly and handles WAV audio."""
+    import io
+    import wave
+
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(16000)
+        wf.writeframes(b"\x00\x00" * 1600)
+
+    res = client.post(
+        "/api/v1/voice/transcribe",
+        files={"file": ("voice.wav", buf.getvalue(), "audio/wav")},
+    )
+    assert res.status_code == 200
+    assert "text" in res.json()
+
+
+def test_virtual_mouse_move_delta_and_status(client):
+    """Verify VirtualMouseController handles toggle, config, and move_delta cleanly."""
+    toggle_res = client.post("/api/v1/vision/mouse/toggle", json={"enabled": True, "sensitivity": 1.25})
+    assert toggle_res.status_code == 200
+    assert toggle_res.json()["enabled"] is True
+
+    ev_res = client.post("/api/v1/vision/mouse/event", json={"action": "move_delta", "dx": 0, "dy": 0, "gesture": "trackpad"})
+    assert ev_res.status_code == 200
+
+    off_res = client.post("/api/v1/vision/mouse/toggle", json={"enabled": False})
+    assert off_res.status_code == 200
+    assert off_res.json()["enabled"] is False
+
+
 

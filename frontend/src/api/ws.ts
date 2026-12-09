@@ -15,7 +15,11 @@ export class WebSocketClient {
   }
 
   refreshUrl() {
-    this.url = getWsUrl();
+    const nextUrl = getWsUrl();
+    if (this.url === nextUrl && this.ws && this.ws.readyState === WebSocket.OPEN) {
+      return;
+    }
+    this.url = nextUrl;
     if (this.ws) {
       try {
         this.ws.close();
@@ -99,10 +103,16 @@ export class WebSocketClient {
     });
   }
 
-  send(type: string, payload: any) {
+  isOpen(): boolean {
+    return Boolean(this.ws && this.ws.readyState === WebSocket.OPEN);
+  }
+
+  send(type: string, payload: any): boolean {
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
       this.ws.send(JSON.stringify({type, payload}));
+      return true;
     }
+    return false;
   }
 
   close() {

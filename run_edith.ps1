@@ -1,4 +1,5 @@
 param(
+    [switch]$Desktop,
     [switch]$Windows,
     [switch]$Android,
     [switch]$MetroOnly,
@@ -72,11 +73,42 @@ $voiceProc = Start-Process -FilePath $VENV_PYTHON -ArgumentList "voice_worker/ru
 Write-Host "`n[Mobile App Pairing URL]" -ForegroundColor Magenta
 Write-Host "  Enter in Mobile App Server Settings : http://${lanIp}:$BACKEND_PORT" -ForegroundColor White
 
+# Forward backend & Metro ports over USB if an Android device/emulator is connected
+$adbCmd = Get-Command adb -ErrorAction SilentlyContinue
+if (-not $adbCmd -and (Test-Path "$env:LOCALAPPDATA\Android\Sdk\platform-tools\adb.exe")) {
+    $env:Path = "$env:LOCALAPPDATA\Android\Sdk\platform-tools;$env:Path"
+    $adbCmd = Get-Command adb -ErrorAction SilentlyContinue
+}
+if ($adbCmd) {
+    $adbLines = & adb devices 2>$null
+    foreach ($line in $adbLines) {
+        if ($line -match "^(\S+)\s+device$") {
+            $devId = $matches[1]
+            & adb -s $devId reverse tcp:$BACKEND_PORT tcp:$BACKEND_PORT 2>$null | Out-Null
+            & adb -s $devId reverse tcp:$METRO_PORT tcp:$METRO_PORT 2>$null | Out-Null
+            Write-Host "  [USB ADB] Forwarded ports $BACKEND_PORT & $METRO_PORT to $devId" -ForegroundColor Cyan
+        }
+    }
+}
+
 # 3. Launch React Native Target
 $frontendDir = Join-Path $ROOT_DIR "frontend"
 try {
     Set-Location -Path $frontendDir
-    if ($Windows) {
+    if ($Desktop) {
+        Write-Host "`n[3/3] Launching EDITH Expo Desktop App (http://localhost:1420)..." -ForegroundColor Green
+        $edgeExe = Get-Command msedge -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source
+        if (-not $edgeExe -and (Test-Path "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe")) {
+            $edgeExe = "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe"
+        }
+        if ($edgeExe) {
+            Start-Job -ScriptBlock {
+                Start-Sleep -Seconds 4
+                Start-Process -FilePath $using:edgeExe -ArgumentList "--app=http://localhost:1420 --window-size=1360,860"
+            } | Out-Null
+        }
+        npx expo start --web --port 1420
+    } elseif ($Windows) {
         Write-Host "`n[3/3] Launching React Native Windows Desktop App..." -ForegroundColor Green
         npx react-native run-windows
     } elseif ($Android) {

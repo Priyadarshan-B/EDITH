@@ -1,5 +1,6 @@
 import React, {useMemo, useState} from 'react';
 import {
+  Modal,
   Pressable,
   RefreshControl,
   ScrollView,
@@ -8,22 +9,29 @@ import {
   TextInput,
   View,
 } from 'react-native';
-import {useQuery} from '@tanstack/react-query';
+import {useMutation, useQuery, useQueryClient} from '@tanstack/react-query';
 import {
   Activity,
+  CheckSquare,
   ChevronDown,
   Clock,
+  Database,
+  FolderGit2,
   Layers,
+  Mic,
   MoreHorizontal,
   Pause,
   Play,
+  Plug,
   Search,
   SlidersHorizontal,
+  X,
   Zap,
 } from 'lucide-react-native';
 import {Colors, Radii, Typography} from '../theme/tokens';
 import {useResponsiveLayout} from '../theme/styles';
 import {api} from '../api/client';
+import {wsClient} from '../api/ws';
 import {queryKeys} from '../api/queryClient';
 import {useVoiceStore} from '../stores/voiceStore';
 import {useSystemStore} from '../stores/systemStore';
@@ -33,20 +41,30 @@ import {ParticleOrb} from '../components/ui/ParticleOrb';
 import {SegmentedMeter} from '../components/ui/SegmentedMeter';
 import {RadialGauge} from '../components/ui/RadialGauge';
 import {LiveWaveform} from '../components/ui/LiveWaveform';
-import {NavSection} from '../types';
+import {BuilderSubTab, ConsumptionSubTab, NavSection} from '../types';
 
 interface DashboardScreenProps {
-  onNavigate: (section: NavSection) => void;
+  onNavigate: (
+    section: NavSection,
+    subTab?: BuilderSubTab | ConsumptionSubTab,
+  ) => void;
 }
 
 export const DashboardScreen: React.FC<DashboardScreenProps> = ({onNavigate}) => {
   const {isMobile} = useResponsiveLayout();
+  const qc = useQueryClient();
   const [range, setRange] = useState<'today' | '7d' | '30d'>('today');
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [corePaused, setCorePaused] = useState(false);
-  const {audioLevel, state: voiceState} = useVoiceStore();
-  const {cpuPercent, ramPercent} = useSystemStore();
+  const [selectedAgent, setSelectedAgent] = useState<any | null>(null);
+
+  const voiceState = useVoiceStore(s => s.state);
+  const wakeWordEnabled = useVoiceStore(s => s.wakeWordEnabled);
+  const setWakeWordEnabled = useVoiceStore(s => s.setWakeWordEnabled);
+  const cpuPercent = useSystemStore(s => s.cpuPercent);
+  const ramPercent = useSystemStore(s => s.ramPercent);
+  const isConnected = useSystemStore(s => s.isConnected);
 
   const {
     data: overview,
@@ -55,7 +73,37 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({onNavigate}) =>
   } = useQuery({
     queryKey: queryKeys.dashboard(range),
     queryFn: () => api.getDashboardOverview(range),
+    enabled: isConnected,
     refetchInterval: 15_000,
+  });
+
+  const {data: tasks = []} = useQuery({
+    queryKey: queryKeys.tasks(),
+    queryFn: () => api.getTasks(),
+    enabled: isConnected,
+  });
+
+  const {data: wsData} = useQuery({
+    queryKey: queryKeys.workspaces,
+    queryFn: () => api.getWorkspaces(),
+    enabled: isConnected,
+  });
+
+  const {data: dbInfo} = useQuery({
+    queryKey: queryKeys.databaseInfo,
+    queryFn: () => api.getDatabaseInfo(),
+    enabled: isConnected,
+  });
+
+  const toggleTask = useMutation({
+    mutationFn: ({id, status}: {id: string; status: string}) =>
+      api.updateTask(id, {
+        status: status === 'completed' ? 'pending' : 'completed',
+      }),
+    onSuccess: () => {
+      qc.invalidateQueries({queryKey: queryKeys.tasks()});
+      qc.invalidateQueries({queryKey: queryKeys.dashboard(range)});
+    },
   });
 
   const activeCore = overview?.active_core;
@@ -81,8 +129,20 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({onNavigate}) =>
     return base.filter(r => r.agent.toLowerCase().includes(q));
   }, [overview?.agent_health, searchQuery]);
 
+  const pendingTasks = useMemo(
+    () => tasks.filter(t => t.status !== 'completed' && t.status !== 'cancelled'),
+    [tasks],
+  );
+
   const cycleRange = () => {
     setRange(prev => (prev === 'today' ? '7d' : prev === '7d' ? '30d' : 'today'));
+  };
+
+  const handleToggleCorePause = () => {
+    const nextPaused = !corePaused;
+    setCorePaused(nextPaused);
+    setWakeWordEnabled(!nextPaused);
+    wsClient.send('SET_WAKE_WORD_ENABLED', {enabled: !nextPaused});
   };
 
   return (
@@ -98,15 +158,15 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({onNavigate}) =>
       }>
       {/* Header Row */}
       <View style={styles.headerRow}>
-        <Text style={Typography.h1}>Active agents</Text>
+        <Text style={[Typography.h1, {flexShrink: 1}]}>Active agents</Text>
         <View style={styles.headerTools}>
           {searchOpen && (
             <TextInput
               value={searchQuery}
               onChangeText={setSearchQuery}
-              placeholder="Filter agents..."
+              placeholder="Filter..."
               placeholderTextColor={Colors.textDim}
-              style={styles.searchInput}
+              style={[styles.searchInput, isMobile && {width: 120}]}
             />
           )}
           <Pressable
@@ -120,10 +180,44 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({onNavigate}) =>
         </View>
       </View>
 
+      {/* Quick Access Strip: Tasks, Projects, DB */}
+      <ScrollView
+        horizontal
+        showsHorizontalScrollIndicator={false}
+        contentContainerStyle={styles.quickStrip}>
+        <Pressable
+          onPress={() => onNavigate('builder', 'productivity')}
+          style={styles.quickAccessChip}>
+          <CheckSquare size={14} color={Colors.teal} />
+          <Text style={styles.quickAccessTitle}>Tasks</Text>
+          <Text style={styles.quickAccessBadge}>{pendingTasks.length}</Text>
+        </Pressable>
+
+        <Pressable
+          onPress={() => onNavigate('builder', 'workspaces')}
+          style={styles.quickAccessChip}>
+          <FolderGit2 size={14} color={Colors.cyan} />
+          <Text style={styles.quickAccessTitle}>
+            Project: {wsData?.active_workspace?.name || 'EDITH'}
+          </Text>
+        </Pressable>
+
+        <Pressable
+          onPress={() => onNavigate('consumption', 'database')}
+          style={styles.quickAccessChip}>
+          <Database size={14} color={Colors.lime} />
+          <Text style={styles.quickAccessTitle}>
+            DB ({dbInfo?.tables?.length ?? 0} tables • {dbInfo?.size_kb ?? 0} KB)
+          </Text>
+        </Pressable>
+      </ScrollView>
+
       {/* Featured Active Core Card */}
       <GlassCard variant="featured" style={styles.featuredCard}>
         <View style={styles.cardTopBar}>
-          <StatusBadge status={corePaused ? 'IDLED' : activeCore?.status || 'RUNNING'} />
+          <StatusBadge
+            status={corePaused ? 'IDLED' : activeCore?.status || 'RUNNING'}
+          />
           <View style={styles.reqChip}>
             <Zap size={12} color={Colors.textMuted} />
             <Text style={styles.reqChipText}>
@@ -132,10 +226,11 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({onNavigate}) =>
           </View>
         </View>
 
-        <View style={[styles.featuredBody, isMobile && styles.featuredBodyMobile]}>
+        <View
+          style={[styles.featuredBody, isMobile && styles.featuredBodyMobile]}>
           <View style={styles.orbColumn}>
             <ParticleOrb
-              size={isMobile ? 132 : 164}
+              size={isMobile ? 124 : 164}
               variant={
                 corePaused
                   ? 'idle'
@@ -143,7 +238,7 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({onNavigate}) =>
                     ? voiceState
                     : 'active'
               }
-              audioLevel={audioLevel}
+              reactiveAudio
             />
           </View>
 
@@ -152,10 +247,11 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({onNavigate}) =>
               {activeCore?.name || 'EDITH Neural Orchestrator'}
             </Text>
             <Text style={styles.modelSub}>
-              {activeCore?.model || 'gemma4:e2b'} • CPU {Math.round(cpuPercent)}% • RAM {Math.round(ramPercent)}%
+              {activeCore?.model || 'gemma4:e2b'} • CPU {Math.round(cpuPercent)}% • RAM{' '}
+              {Math.round(ramPercent)}%
             </Text>
 
-            <View style={styles.kpiRow}>
+            <View style={[styles.kpiRow, isMobile && {gap: 18}]}>
               <View style={styles.kpiBlock}>
                 <View style={styles.kpiMeterRow}>
                   <SegmentedMeter
@@ -163,7 +259,7 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({onNavigate}) =>
                     activeColor={Colors.cyan}
                   />
                   <View>
-                    <Text style={Typography.kpiLarge}>
+                    <Text style={[Typography.kpiLarge, isMobile && {fontSize: 28}]}>
                       {Math.round(activeCore?.success_rate ?? 98)}%
                     </Text>
                     <View style={styles.kpiSubRow}>
@@ -186,7 +282,8 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({onNavigate}) =>
                     activeColor={Colors.teal}
                   />
                   <View>
-                    <Text style={Typography.kpiNeutral}>
+                    <Text
+                      style={[Typography.kpiNeutral, isMobile && {fontSize: 28}]}>
                       {(activeCore?.avg_response_sec ?? 1.2).toFixed(1)}s
                     </Text>
                     <Text style={styles.kpiSubLabel}>Response time</Text>
@@ -195,13 +292,17 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({onNavigate}) =>
               </View>
             </View>
 
-            <View style={styles.descLiveRow}>
-              <Text numberOfLines={2} style={styles.descText}>
+            <View
+              style={[
+                styles.descLiveRow,
+                isMobile && {flexDirection: 'column', alignItems: 'flex-start'},
+              ]}>
+              <Text numberOfLines={2} style={[styles.descText, {minWidth: 0}]}>
                 {activeCore?.description ||
                   'Local-first LLM routing, vector memory & verified automation.'}
               </Text>
               <View style={styles.liveWrap}>
-                <LiveWaveform active={!corePaused} audioLevel={audioLevel} />
+                <LiveWaveform active={!corePaused} reactiveAudio />
                 <StatusBadge status="LIVE" />
               </View>
             </View>
@@ -210,9 +311,7 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({onNavigate}) =>
 
         {/* Bottom Control Footer */}
         <View style={styles.featuredFooter}>
-          <Pressable
-            onPress={() => setCorePaused(p => !p)}
-            style={styles.pauseBtn}>
+          <Pressable onPress={handleToggleCorePause} style={styles.pauseBtn}>
             {corePaused ? (
               <Play size={13} color={Colors.teal} />
             ) : (
@@ -230,7 +329,7 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({onNavigate}) =>
               <Layers size={14} color={Colors.textSecondary} />
             </Pressable>
             <Pressable
-              onPress={() => onNavigate('consumption')}
+              onPress={() => onNavigate('consumption', 'system')}
               style={styles.smallIconBtn}>
               <MoreHorizontal size={14} color={Colors.textSecondary} />
             </Pressable>
@@ -238,7 +337,49 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({onNavigate}) =>
         </View>
       </GlassCard>
 
-      {/* Secondary Subsystem Status Cards (2-column grid on wide screens) */}
+      {/* Active Tasks Interactive Card */}
+      <GlassCard delay={40} style={styles.tasksCard}>
+        <View style={styles.cardTopBar}>
+          <View style={styles.titleRow}>
+            <CheckSquare size={15} color={Colors.teal} />
+            <Text style={Typography.h2}>
+              Tasks Queue ({pendingTasks.length} pending)
+            </Text>
+          </View>
+          <Pressable
+            onPress={() => onNavigate('builder', 'productivity')}
+            style={styles.rangePill}>
+            <Text style={styles.rangePillText}>Manage All</Text>
+          </Pressable>
+        </View>
+
+        {pendingTasks.length === 0 ? (
+          <Text style={styles.emptyHint}>
+            No pending tasks. Tap Manage All to create tasks & reminders.
+          </Text>
+        ) : (
+          pendingTasks.slice(0, 3).map(task => (
+            <View key={task.id} style={styles.taskPreviewRow}>
+              <Pressable
+                onPress={() =>
+                  toggleTask.mutate({id: task.id, status: task.status})
+                }
+                style={styles.checkbox}
+              />
+              <View style={{flex: 1, minWidth: 0}}>
+                <Text numberOfLines={1} style={styles.taskPreviewTitle}>
+                  {task.title}
+                </Text>
+                <Text style={styles.taskPreviewMeta}>
+                  {task.priority.toUpperCase()} • {task.status}
+                </Text>
+              </View>
+            </View>
+          ))
+        )}
+      </GlassCard>
+
+      {/* Secondary Subsystem Status Cards */}
       <View style={[styles.subGrid, isMobile && styles.subGridMobile]}>
         {subsystems.map((sub, idx) => {
           const isFailed = sub.status === 'FAILED';
@@ -249,42 +390,87 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({onNavigate}) =>
               variant={isFailed ? 'danger' : 'default'}
               style={styles.subCard}>
               <StatusBadge status={sub.status} />
-              <View style={styles.subCardBody}>
-                <ParticleOrb
-                  size={86}
-                  variant={
+              <Pressable
+                onPress={() =>
+                  onNavigate(
+                    sub.id === 'mcp' ? 'builder' : 'agents',
+                    sub.id === 'mcp' ? 'mcp' : undefined,
+                  )
+                }
+                style={styles.subCardBody}>
+                <View
+                  style={[
+                    styles.subMedallion,
                     isFailed
-                      ? 'failed'
+                      ? styles.subMedallionFailed
                       : sub.status === 'RUNNING'
-                        ? 'active'
-                        : 'idle'
-                  }
-                />
+                        ? styles.subMedallionActive
+                        : styles.subMedallionIdle,
+                  ]}>
+                  {sub.id === 'voice' ? (
+                    <Mic
+                      size={28}
+                      color={
+                        isFailed
+                          ? Colors.red
+                          : sub.status === 'RUNNING'
+                            ? Colors.cyan
+                            : Colors.textSecondary
+                      }
+                    />
+                  ) : (
+                    <Plug
+                      size={28}
+                      color={
+                        isFailed
+                          ? Colors.red
+                          : sub.status === 'RUNNING'
+                            ? Colors.cyan
+                            : Colors.textSecondary
+                      }
+                    />
+                  )}
+                </View>
                 <View style={styles.subCardTextCol}>
                   <Text style={styles.subCardTitle}>{sub.name}</Text>
                   <Text numberOfLines={3} style={styles.subCardDesc}>
                     {sub.description}
                   </Text>
                 </View>
-              </View>
+              </Pressable>
               <View style={styles.subCardFooter}>
                 <Pressable
-                  onPress={() =>
-                    onNavigate(sub.id === 'mcp' ? 'builder' : 'agents')
-                  }
+                  onPress={() => {
+                    if (sub.id === 'voice') {
+                      const next = !wakeWordEnabled;
+                      setWakeWordEnabled(next);
+                      wsClient.send('SET_WAKE_WORD_ENABLED', {enabled: next});
+                    } else {
+                      onNavigate('builder', 'mcp');
+                    }
+                  }}
                   style={styles.smallIconBtn}>
-                  <Pause size={12} color={Colors.textMuted} />
+                  {sub.id === 'voice' && !wakeWordEnabled ? (
+                    <Play size={12} color={Colors.teal} />
+                  ) : (
+                    <Pause size={12} color={Colors.textMuted} />
+                  )}
                 </Pressable>
                 <View style={styles.footerRightIcons}>
                   <Pressable
                     onPress={() =>
-                      onNavigate(sub.id === 'mcp' ? 'builder' : 'agents')
+                      onNavigate(
+                        sub.id === 'mcp' ? 'builder' : 'agents',
+                        sub.id === 'mcp' ? 'mcp' : undefined,
+                      )
                     }
                     style={styles.smallIconBtn}>
                     <Layers size={13} color={Colors.textMuted} />
                   </Pressable>
                   <Pressable
-                    onPress={() => onNavigate('consumption')}
+                    onPress={() =>
+                      onNavigate('consumption', 'system')
+                    }
                     style={styles.smallIconBtn}>
                     <MoreHorizontal size={13} color={Colors.textMuted} />
                   </Pressable>
@@ -301,7 +487,11 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({onNavigate}) =>
           <Text style={Typography.h2}>Agents Health Status</Text>
           <Pressable onPress={cycleRange} style={styles.rangePill}>
             <Text style={styles.rangePillText}>
-              {range === 'today' ? 'Today' : range === '7d' ? 'Last 7d' : 'Last 30d'}
+              {range === 'today'
+                ? 'Today'
+                : range === '7d'
+                  ? 'Last 7d'
+                  : 'Last 30d'}
             </Text>
             <ChevronDown size={13} color={Colors.textSecondary} />
           </Pressable>
@@ -309,24 +499,26 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({onNavigate}) =>
 
         <GlassCard delay={160} style={styles.tableCard}>
           <View style={styles.tableColsHeader}>
-            <Text style={[styles.colHead, {flex: 2}]}>AGENT</Text>
-            <Text style={[styles.colHead, {width: 64, textAlign: 'center'}]}>
+            <Text style={[styles.colHead, {flex: 1, minWidth: 0}]}>AGENT</Text>
+            <Text style={[styles.colHead, {width: 56, textAlign: 'center'}]}>
               SUCCESS
             </Text>
             {!isMobile && (
-              <Text style={[styles.colHead, {width: 82, textAlign: 'center'}]}>
+              <Text style={[styles.colHead, {width: 80, textAlign: 'center'}]}>
                 REQUESTS
               </Text>
             )}
-            <Text style={[styles.colHead, {width: 78, textAlign: 'center'}]}>
-              RESPONSE
-            </Text>
             {!isMobile && (
-              <Text style={[styles.colHead, {width: 66, textAlign: 'center'}]}>
+              <Text style={[styles.colHead, {width: 76, textAlign: 'center'}]}>
+                RESPONSE
+              </Text>
+            )}
+            {!isMobile && (
+              <Text style={[styles.colHead, {width: 62, textAlign: 'center'}]}>
                 COST
               </Text>
             )}
-            <View style={{width: 68}} />
+            <View style={{width: 64}} />
           </View>
 
           {healthRows.map((row, idx) => (
@@ -336,40 +528,51 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({onNavigate}) =>
                 styles.tableRow,
                 idx === healthRows.length - 1 && {borderBottomWidth: 0},
               ]}>
-              <View style={[styles.agentCell, {flex: 2}]}>
+              <View style={[styles.agentCell, {flex: 1, minWidth: 0}]}>
                 <Activity
                   size={13}
-                  color={row.status === 'RUNNING' ? Colors.teal : Colors.textMuted}
+                  color={
+                    row.status === 'RUNNING' ? Colors.teal : Colors.textMuted
+                  }
                 />
-                <Text numberOfLines={1} style={styles.agentCellText}>
-                  {row.agent}
-                </Text>
+                <View style={{flex: 1, minWidth: 0}}>
+                  <Text numberOfLines={1} style={styles.agentCellText}>
+                    {row.agent}
+                  </Text>
+                  {isMobile && (
+                    <Text style={styles.mobileRowSub}>
+                      {row.requests} req • {row.response_sec.toFixed(1)}s
+                    </Text>
+                  )}
+                </View>
               </View>
 
-              <View style={{width: 64, alignItems: 'center'}}>
+              <View style={{width: 56, alignItems: 'center'}}>
                 <RadialGauge
                   percent={row.success_rate}
-                  size={40}
+                  size={38}
                   color={row.success_rate >= 70 ? Colors.teal : Colors.amber}
                 />
               </View>
 
               {!isMobile && (
-                <View style={[styles.metricCell, {width: 82}]}>
+                <View style={[styles.metricCell, {width: 80}]}>
                   <Zap size={12} color={Colors.textMuted} />
                   <Text style={styles.metricCellText}>{row.requests}</Text>
                 </View>
               )}
 
-              <View style={[styles.metricCell, {width: 78}]}>
-                <Clock size={12} color={Colors.textMuted} />
-                <Text style={styles.metricCellText}>
-                  {row.response_sec.toFixed(1)}s
-                </Text>
-              </View>
+              {!isMobile && (
+                <View style={[styles.metricCell, {width: 76}]}>
+                  <Clock size={12} color={Colors.textMuted} />
+                  <Text style={styles.metricCellText}>
+                    {row.response_sec.toFixed(1)}s
+                  </Text>
+                </View>
+              )}
 
               {!isMobile && (
-                <View style={[styles.metricCell, {width: 66}]}>
+                <View style={[styles.metricCell, {width: 62}]}>
                   <Text style={styles.metricCellText}>
                     ${row.cost.toFixed(2)}
                   </Text>
@@ -377,7 +580,7 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({onNavigate}) =>
               )}
 
               <Pressable
-                onPress={() => onNavigate('consumption')}
+                onPress={() => setSelectedAgent(row)}
                 style={styles.detailsBtn}>
                 <Text style={styles.detailsBtnText}>Details</Text>
               </Pressable>
@@ -385,6 +588,52 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({onNavigate}) =>
           ))}
         </GlassCard>
       </View>
+
+      {/* Agent Detail Modal */}
+      <Modal
+        visible={Boolean(selectedAgent)}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setSelectedAgent(null)}>
+        <View style={styles.modalOverlay}>
+          <GlassCard variant="featured" style={styles.modalCard}>
+            <View style={styles.cardTopBar}>
+              <Text style={Typography.h2}>{selectedAgent?.agent}</Text>
+              <Pressable
+                onPress={() => setSelectedAgent(null)}
+                style={{padding: 4}}>
+                <X size={16} color={Colors.textSecondary} />
+              </Pressable>
+            </View>
+            {selectedAgent && (
+              <>
+                <StatusBadge status={selectedAgent.status} />
+                <Text style={styles.descText}>
+                  Success Rate: {selectedAgent.success_rate}%{'\n'}
+                  Total Requests: {selectedAgent.requests}{'\n'}
+                  Avg Response Time: {selectedAgent.response_sec}s{'\n'}
+                  Estimated Cost: ${selectedAgent.cost.toFixed(2)}
+                </Text>
+                <Pressable
+                  onPress={() => {
+                    const id = selectedAgent.id;
+                    setSelectedAgent(null);
+                    if (id === 'scheduler') {
+                      onNavigate('builder', 'productivity');
+                    } else if (id === 'llm-core') {
+                      onNavigate('agents');
+                    } else {
+                      onNavigate('consumption', 'system');
+                    }
+                  }}
+                  style={styles.modalActionBtn}>
+                  <Text style={styles.modalActionText}>Open Subsystem View</Text>
+                </Pressable>
+              </>
+            )}
+          </GlassCard>
+        </View>
+      </Modal>
     </ScrollView>
   );
 };
@@ -395,15 +644,15 @@ const styles = StyleSheet.create({
     backgroundColor: Colors.bgBase,
   },
   content: {
-    padding: 18,
-    gap: 16,
-    paddingBottom: 32,
+    padding: 16,
+    gap: 14,
+    paddingBottom: 28,
   },
   headerRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    gap: 12,
+    gap: 10,
   },
   headerTools: {
     flexDirection: 'row',
@@ -431,6 +680,36 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: Colors.borderSubtle,
   },
+  quickStrip: {
+    flexDirection: 'row',
+    gap: 8,
+    paddingVertical: 2,
+  },
+  quickAccessChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    paddingHorizontal: 11,
+    paddingVertical: 8,
+    borderRadius: Radii.md,
+    backgroundColor: Colors.bgCard,
+    borderWidth: 1,
+    borderColor: Colors.borderSubtle,
+  },
+  quickAccessTitle: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: Colors.textPrimary,
+  },
+  quickAccessBadge: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: Colors.bgBase,
+    backgroundColor: Colors.teal,
+    paddingHorizontal: 6,
+    paddingVertical: 1,
+    borderRadius: Radii.full,
+  },
   featuredCard: {
     padding: 16,
     gap: 14,
@@ -439,6 +718,14 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+    gap: 8,
+  },
+  titleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    flex: 1,
+    minWidth: 0,
   },
   reqChip: {
     flexDirection: 'row',
@@ -453,30 +740,32 @@ const styles = StyleSheet.create({
   featuredBody: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 20,
+    gap: 18,
   },
   featuredBodyMobile: {
     flexDirection: 'column',
     alignItems: 'flex-start',
+    gap: 12,
   },
   orbColumn: {
     alignItems: 'center',
     justifyContent: 'center',
+    alignSelf: 'center',
   },
   metricsColumn: {
     flex: 1,
-    gap: 12,
+    gap: 10,
     width: '100%',
   },
   agentTitle: {
-    fontSize: 17,
+    fontSize: 16.5,
     fontWeight: '600',
     color: Colors.textPrimary,
   },
   modelSub: {
     fontSize: 11.5,
     color: Colors.textMuted,
-    marginTop: -8,
+    marginTop: -6,
   },
   kpiRow: {
     flexDirection: 'row',
@@ -510,7 +799,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    gap: 12,
+    gap: 10,
     paddingTop: 4,
   },
   descText: {
@@ -552,6 +841,38 @@ const styles = StyleSheet.create({
   smallIconBtn: {
     padding: 4,
   },
+  tasksCard: {
+    padding: 14,
+    gap: 10,
+  },
+  emptyHint: {
+    fontSize: 12,
+    color: Colors.textMuted,
+  },
+  taskPreviewRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingVertical: 6,
+    borderTopWidth: 1,
+    borderTopColor: 'rgba(27, 37, 49, 0.5)',
+  },
+  checkbox: {
+    width: 18,
+    height: 18,
+    borderRadius: 4,
+    borderWidth: 1.5,
+    borderColor: Colors.teal,
+  },
+  taskPreviewTitle: {
+    fontSize: 13,
+    fontWeight: '500',
+    color: Colors.textPrimary,
+  },
+  taskPreviewMeta: {
+    fontSize: 10.5,
+    color: Colors.textMuted,
+  },
   subGrid: {
     flexDirection: 'row',
     gap: 14,
@@ -567,10 +888,32 @@ const styles = StyleSheet.create({
   subCardBody: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 14,
+    gap: 12,
+  },
+  subMedallion: {
+    width: 68,
+    height: 68,
+    borderRadius: 34,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 1,
+    backgroundColor: Colors.bgBase,
+  },
+  subMedallionActive: {
+    borderColor: Colors.borderActive,
+    backgroundColor: 'rgba(13, 148, 136, 0.12)',
+  },
+  subMedallionIdle: {
+    borderColor: Colors.borderSubtle,
+    backgroundColor: 'rgba(56, 189, 248, 0.06)',
+  },
+  subMedallionFailed: {
+    borderColor: Colors.borderDanger,
+    backgroundColor: 'rgba(239, 68, 68, 0.1)',
   },
   subCardTextCol: {
     flex: 1,
+    minWidth: 0,
     gap: 4,
   },
   subCardTitle: {
@@ -612,11 +955,12 @@ const styles = StyleSheet.create({
     borderColor: Colors.borderSubtle,
   },
   rangePillText: {
-    fontSize: 12,
+    fontSize: 11.5,
     color: Colors.textSecondary,
+    fontWeight: '600',
   },
   tableCard: {
-    paddingHorizontal: 14,
+    paddingHorizontal: 12,
     paddingVertical: 6,
   },
   tableColsHeader: {
@@ -625,6 +969,7 @@ const styles = StyleSheet.create({
     paddingVertical: 10,
     borderBottomWidth: 1,
     borderBottomColor: Colors.borderSubtle,
+    gap: 6,
   },
   colHead: {
     fontSize: 10,
@@ -638,17 +983,22 @@ const styles = StyleSheet.create({
     paddingVertical: 10,
     borderBottomWidth: 1,
     borderBottomColor: 'rgba(27, 37, 49, 0.55)',
+    gap: 6,
   },
   agentCell: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
-    paddingRight: 8,
   },
   agentCellText: {
-    fontSize: 13,
+    fontSize: 12.5,
     fontWeight: '500',
     color: Colors.textPrimary,
+  },
+  mobileRowSub: {
+    fontSize: 10.5,
+    color: Colors.textMuted,
+    marginTop: 2,
   },
   metricCell: {
     flexDirection: 'row',
@@ -657,13 +1007,13 @@ const styles = StyleSheet.create({
     gap: 5,
   },
   metricCellText: {
-    fontSize: 12.5,
+    fontSize: 12,
     color: Colors.textSecondary,
     fontWeight: '500',
   },
   detailsBtn: {
-    width: 68,
-    paddingVertical: 5,
+    width: 64,
+    paddingVertical: 6,
     borderRadius: Radii.sm,
     backgroundColor: Colors.bgElevated,
     borderWidth: 1,
@@ -671,8 +1021,33 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   detailsBtnText: {
-    fontSize: 11.5,
+    fontSize: 11,
     color: Colors.textSecondary,
-    fontWeight: '500',
+    fontWeight: '600',
+  },
+  modalOverlay: {
+    flex: 1,
+    backgroundColor: Colors.bgOverlay,
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: 20,
+  },
+  modalCard: {
+    width: '100%',
+    maxWidth: 400,
+    padding: 18,
+    gap: 12,
+  },
+  modalActionBtn: {
+    marginTop: 4,
+    paddingVertical: 10,
+    borderRadius: Radii.md,
+    backgroundColor: Colors.teal,
+    alignItems: 'center',
+  },
+  modalActionText: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: Colors.bgBase,
   },
 });

@@ -11,7 +11,9 @@ export interface ResponsiveLayout {
 
 export function useResponsiveLayout(): ResponsiveLayout {
   const {width, height} = useWindowDimensions();
-  const isDesktop = width >= 1120 || (Platform.OS === 'windows' && width >= 960);
+  const isDesktop =
+    width >= 1024 ||
+    ((Platform.OS === 'windows' || Platform.OS === 'web') && width >= 960);
   const isTablet = !isDesktop && width >= 720;
   const isMobile = width < 720;
   return {

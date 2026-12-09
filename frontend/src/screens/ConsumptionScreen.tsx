@@ -1,6 +1,8 @@
-import React, {useState} from 'react';
+import React, {useEffect, useState} from 'react';
 import {
+  Modal,
   Pressable,
+  RefreshControl,
   ScrollView,
   StyleSheet,
   Text,
@@ -9,7 +11,10 @@ import {
 } from 'react-native';
 import {useMutation, useQuery, useQueryClient} from '@tanstack/react-query';
 import {
+  ArrowUpDown,
   Brain,
+  ChevronLeft,
+  ChevronRight,
   Cpu,
   Database,
   Plus,
@@ -17,63 +22,77 @@ import {
   Shield,
   Sparkles,
   Trash2,
+  X,
 } from 'lucide-react-native';
 import {Colors, Radii, Typography} from '../theme/tokens';
 import {api} from '../api/client';
 import {queryKeys} from '../api/queryClient';
 import {useSystemStore} from '../stores/systemStore';
+import {ConsumptionSubTab} from '../types';
 import {GlassCard} from '../components/ui/GlassCard';
 import {RadialGauge} from '../components/ui/RadialGauge';
 import {StatusBadge} from '../components/ui/StatusBadge';
 
-type ConsumptionSubTab = 'system' | 'memory' | 'database' | 'security';
+interface ConsumptionScreenProps {
+  initialSubTab?: ConsumptionSubTab;
+}
 
-export const ConsumptionScreen: React.FC = () => {
+export const ConsumptionScreen: React.FC<ConsumptionScreenProps> = ({
+  initialSubTab = 'system',
+}) => {
   const qc = useQueryClient();
-  const [subTab, setSubTab] = useState<ConsumptionSubTab>('system');
-  const {hardware} = useSystemStore();
+  const {hardware, isConnected} = useSystemStore();
+  const [subTab, setSubTab] = useState<ConsumptionSubTab>(initialSubTab);
 
   const [factInput, setFactInput] = useState('');
   const [semanticQuery, setSemanticQuery] = useState('');
   const [semanticResults, setSemanticResults] = useState<any[]>([]);
   const [selectedTable, setSelectedTable] = useState<string>('conversations');
   const [dbSearch, setDbSearch] = useState('');
+  const [dbOffset, setDbOffset] = useState(0);
+  const [dbSortDir, setDbSortDir] = useState<'desc' | 'asc'>('desc');
+  const [selectedRow, setSelectedRow] = useState<Record<string, any> | null>(null);
 
-  const {data: telemetry} = useQuery({
+  useEffect(() => {
+    setSubTab(initialSubTab);
+  }, [initialSubTab]);
+
+  const {data: telemetry, refetch: refetchTel, isRefetching: telRefetching} = useQuery({
     queryKey: queryKeys.telemetry,
     queryFn: () => api.getTelemetry(),
-    enabled: subTab === 'system',
+    enabled: isConnected && subTab === 'system',
     refetchInterval: 3000,
   });
 
-  const {data: facts = []} = useQuery({
+  const {data: facts = [], refetch: refetchFacts} = useQuery({
     queryKey: queryKeys.facts(),
     queryFn: () => api.getFacts(),
-    enabled: subTab === 'memory',
+    enabled: isConnected && subTab === 'memory',
   });
 
   const {data: training} = useQuery({
     queryKey: queryKeys.training,
     queryFn: () => api.getTrainingStatus(),
-    enabled: subTab === 'memory',
+    enabled: isConnected && subTab === 'memory',
   });
 
-  const {data: dbInfo} = useQuery({
+  const {data: dbInfo, refetch: refetchDbInfo} = useQuery({
     queryKey: queryKeys.databaseInfo,
     queryFn: () => api.getDatabaseInfo(),
-    enabled: subTab === 'database',
+    enabled: isConnected && subTab === 'database',
   });
 
-  const {data: tableData} = useQuery({
-    queryKey: queryKeys.tableData(selectedTable, 0, dbSearch),
-    queryFn: () => api.getTableData(selectedTable, 25, 0, dbSearch),
-    enabled: subTab === 'database' && Boolean(selectedTable),
+  const {data: tableData, refetch: refetchTable, isRefetching: dbRefetching} = useQuery({
+    queryKey: ['table-data', selectedTable, dbOffset, dbSearch, dbSortDir],
+    queryFn: () =>
+      api.getTableData(selectedTable, 15, dbOffset, dbSearch, undefined, dbSortDir),
+    enabled: isConnected && subTab === 'database' && Boolean(selectedTable),
   });
 
-  const {data: auditLogs = []} = useQuery({
+  const {data: auditLogs = [], refetch: refetchAudit} = useQuery({
     queryKey: queryKeys.auditLogs,
     queryFn: () => api.getAuditLogs(50),
-    enabled: subTab === 'security',
+    enabled: isConnected && subTab === 'security',
   });
 
   const addFact = useMutation({
@@ -94,6 +113,11 @@ export const ConsumptionScreen: React.FC = () => {
     onSuccess: () => qc.invalidateQueries({queryKey: queryKeys.training}),
   });
 
+  const toggleTraining = useMutation({
+    mutationFn: (enabled: boolean) => api.toggleContinuousTraining(enabled),
+    onSuccess: () => qc.invalidateQueries({queryKey: queryKeys.training}),
+  });
+
   const handleSemanticSearch = async () => {
     if (!semanticQuery.trim()) return;
     try {
@@ -102,48 +126,67 @@ export const ConsumptionScreen: React.FC = () => {
     } catch {}
   };
 
+  const handleRefresh = () => {
+    if (subTab === 'system') refetchTel();
+    else if (subTab === 'memory') refetchFacts();
+    else if (subTab === 'database') {
+      refetchDbInfo();
+      refetchTable();
+    } else if (subTab === 'security') refetchAudit();
+  };
+
   const TABS: {key: ConsumptionSubTab; label: string; icon: any}[] = [
-    {key: 'system', label: 'System & Hardware', icon: Cpu},
-    {key: 'memory', label: 'Semantic Memory', icon: Brain},
-    {key: 'database', label: 'SQLite Explorer', icon: Database},
-    {key: 'security', label: 'Security Audit', icon: Shield},
+    {key: 'system', label: 'System', icon: Cpu},
+    {key: 'memory', label: 'Memory', icon: Brain},
+    {key: 'database', label: 'DB', icon: Database},
+    {key: 'security', label: 'Security', icon: Shield},
   ];
+
+  const totalRows = tableData?.total_rows ?? 0;
 
   return (
     <View style={styles.root}>
-      <ScrollView
-        horizontal
-        showsHorizontalScrollIndicator={false}
-        style={styles.subBar}
-        contentContainerStyle={styles.subBarContent}>
-        {TABS.map(t => {
-          const Icon = t.icon;
-          const active = subTab === t.key;
-          return (
-            <Pressable
-              key={t.key}
-              onPress={() => setSubTab(t.key)}
-              style={[styles.subPill, active && styles.subPillActive]}>
-              <Icon
-                size={13}
-                color={active ? Colors.teal : Colors.textMuted}
-              />
-              <Text style={[styles.subPillText, active && {color: Colors.teal}]}>
-                {t.label}
-              </Text>
-            </Pressable>
-          );
-        })}
-      </ScrollView>
+      <View style={styles.subBar}>
+        <View style={styles.subBarContent}>
+          {TABS.map(t => {
+            const Icon = t.icon;
+            const active = subTab === t.key;
+            return (
+              <Pressable
+                key={t.key}
+                onPress={() => setSubTab(t.key)}
+                style={[styles.subPill, active && styles.subPillActive]}>
+                <Icon
+                  size={13}
+                  color={active ? Colors.teal : Colors.textMuted}
+                />
+                <Text
+                  numberOfLines={1}
+                  style={[styles.subPillText, active && {color: Colors.teal}]}>
+                  {t.label}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
+      </View>
 
-      <ScrollView contentContainerStyle={styles.body}>
+      <ScrollView
+        contentContainerStyle={styles.body}
+        refreshControl={
+          <RefreshControl
+            refreshing={telRefetching || dbRefetching}
+            onRefresh={handleRefresh}
+            tintColor={Colors.teal}
+          />
+        }>
         {subTab === 'system' && (
           <View style={styles.sectionGap}>
             <View style={styles.gaugeGrid}>
               <GlassCard variant="featured" style={styles.gaugeCard}>
                 <RadialGauge
                   percent={telemetry?.cpu.total_percent ?? 0}
-                  size={68}
+                  size={66}
                   color={Colors.cyan}
                 />
                 <Text style={styles.gaugeLabel}>CPU LOAD</Text>
@@ -156,7 +199,7 @@ export const ConsumptionScreen: React.FC = () => {
               <GlassCard variant="featured" style={styles.gaugeCard}>
                 <RadialGauge
                   percent={telemetry?.memory.percent ?? 0}
-                  size={68}
+                  size={66}
                   color={Colors.teal}
                 />
                 <Text style={styles.gaugeLabel}>RAM USAGE</Text>
@@ -168,7 +211,7 @@ export const ConsumptionScreen: React.FC = () => {
               <GlassCard style={styles.gaugeCard}>
                 <RadialGauge
                   percent={telemetry?.disk.percent ?? 0}
-                  size={68}
+                  size={66}
                   color={Colors.lime}
                 />
                 <Text style={styles.gaugeLabel}>DISK SPACE</Text>
@@ -188,8 +231,8 @@ export const ConsumptionScreen: React.FC = () => {
                 {hardware?.whisper_device || 'cpu'} ({hardware?.whisper_compute || 'int8'})
               </Text>
               <Text style={styles.muted}>
-                Ollama Local Runtime: {hardware?.ollama_available ? 'Online' : 'Offline'} •
-                Recommended Model: {hardware?.recommended_model || 'gemma4:e2b'}
+                Ollama Runtime: {hardware?.ollama_available ? 'Online' : 'Offline'} •
+                Model: {hardware?.recommended_model || 'gemma4:e2b'}
               </Text>
             </GlassCard>
           </View>
@@ -199,19 +242,28 @@ export const ConsumptionScreen: React.FC = () => {
           <View style={styles.sectionGap}>
             <GlassCard variant="featured" style={styles.card}>
               <View style={styles.rowBetween}>
-                <View>
+                <View style={{flex: 1, minWidth: 0}}>
                   <Text style={Typography.h2}>Continuous Personalization</Text>
                   <Text style={styles.muted}>
-                    {training?.total_pairs ?? 0} learned patterns • Enabled:{' '}
-                    {training?.enabled ? 'Yes' : 'No'}
+                    {training?.total_pairs ?? 0} learned patterns •{' '}
+                    {training?.enabled ? 'Active' : 'Paused'}
                   </Text>
                 </View>
-                <Pressable
-                  onPress={() => runTraining.mutate()}
-                  style={styles.secondaryBtn}>
-                  <Sparkles size={13} color={Colors.teal} />
-                  <Text style={styles.secondaryBtnText}>Run Cycle</Text>
-                </Pressable>
+                <View style={{flexDirection: 'row', gap: 8}}>
+                  <Pressable
+                    onPress={() => toggleTraining.mutate(!training?.enabled)}
+                    style={styles.secondaryBtn}>
+                    <Text style={styles.secondaryBtnText}>
+                      {training?.enabled ? 'Pause' : 'Enable'}
+                    </Text>
+                  </Pressable>
+                  <Pressable
+                    onPress={() => runTraining.mutate()}
+                    style={styles.secondaryBtn}>
+                    <Sparkles size={13} color={Colors.teal} />
+                    <Text style={styles.secondaryBtnText}>Run</Text>
+                  </Pressable>
+                </View>
               </View>
             </GlassCard>
 
@@ -232,7 +284,7 @@ export const ConsumptionScreen: React.FC = () => {
               </View>
               {semanticResults.map(r => (
                 <View key={r.id} style={styles.itemRow}>
-                  <View style={{flex: 1}}>
+                  <View style={{flex: 1, minWidth: 0}}>
                     <Text style={styles.itemTitle}>{r.content}</Text>
                     <Text style={styles.itemSub}>
                       {r.category} • distance {Number(r.distance).toFixed(3)}
@@ -243,7 +295,7 @@ export const ConsumptionScreen: React.FC = () => {
             </GlassCard>
 
             <GlassCard style={styles.card}>
-              <Text style={Typography.h2}>Stored Operator Facts ({facts.length})</Text>
+              <Text style={Typography.h2}>Stored Facts ({facts.length})</Text>
               <View style={styles.inputRow}>
                 <TextInput
                   value={factInput}
@@ -264,7 +316,7 @@ export const ConsumptionScreen: React.FC = () => {
 
               {facts.map(f => (
                 <View key={f.id} style={styles.itemRow}>
-                  <View style={{flex: 1}}>
+                  <View style={{flex: 1, minWidth: 0}}>
                     <Text style={styles.itemTitle}>{f.fact_content}</Text>
                     <Text style={styles.itemSub}>
                       {f.category} • confidence {Math.round(f.confidence_score * 100)}%
@@ -283,10 +335,23 @@ export const ConsumptionScreen: React.FC = () => {
 
         {subTab === 'database' && (
           <View style={styles.sectionGap}>
-            <GlassCard style={styles.card}>
-              <Text style={Typography.h2}>
-                SQLite WAL Explorer ({dbInfo?.size_kb ?? 0} KB)
-              </Text>
+            <GlassCard variant="featured" style={styles.card}>
+              <View style={styles.rowBetween}>
+                <Text style={Typography.h2}>
+                  SQLite WAL DB ({dbInfo?.size_kb ?? 0} KB)
+                </Text>
+                <Pressable
+                  onPress={() =>
+                    setDbSortDir(d => (d === 'desc' ? 'asc' : 'desc'))
+                  }
+                  style={styles.secondaryBtn}>
+                  <ArrowUpDown size={13} color={Colors.teal} />
+                  <Text style={styles.secondaryBtnText}>
+                    {dbSortDir.toUpperCase()}
+                  </Text>
+                </Pressable>
+              </View>
+
               <ScrollView
                 horizontal
                 showsHorizontalScrollIndicator={false}
@@ -296,11 +361,11 @@ export const ConsumptionScreen: React.FC = () => {
                   return (
                     <Pressable
                       key={tbl.name}
-                      onPress={() => setSelectedTable(tbl.name)}
-                      style={[
-                        styles.subPill,
-                        active && styles.subPillActive,
-                      ]}>
+                      onPress={() => {
+                        setSelectedTable(tbl.name);
+                        setDbOffset(0);
+                      }}
+                      style={[styles.subPill, active && styles.subPillActive]}>
                       <Text
                         style={[
                           styles.subPillText,
@@ -315,36 +380,81 @@ export const ConsumptionScreen: React.FC = () => {
 
               <TextInput
                 value={dbSearch}
-                onChangeText={setDbSearch}
+                onChangeText={val => {
+                  setDbSearch(val);
+                  setDbOffset(0);
+                }}
                 placeholder={`Filter rows in ${selectedTable}...`}
                 placeholderTextColor={Colors.textDim}
                 style={styles.input}
               />
 
-              <Text style={styles.muted}>
-                Showing {tableData?.rows?.length ?? 0} of {tableData?.total_rows ?? 0} rows
-              </Text>
-
-              {(tableData?.rows || []).slice(0, 20).map((row, idx) => (
-                <View key={idx} style={styles.itemRow}>
-                  <Text numberOfLines={3} style={styles.monoRow}>
-                    {JSON.stringify(row)}
-                  </Text>
+              <View style={styles.rowBetween}>
+                <Text style={styles.muted}>
+                  Rows {totalRows === 0 ? 0 : dbOffset + 1}–
+                  {Math.min(totalRows, dbOffset + (tableData?.rows?.length ?? 0))} of{' '}
+                  {totalRows}
+                </Text>
+                <View style={{flexDirection: 'row', gap: 8}}>
+                  <Pressable
+                    disabled={dbOffset === 0}
+                    onPress={() => setDbOffset(o => Math.max(0, o - 15))}
+                    style={[
+                      styles.pageBtn,
+                      dbOffset === 0 && {opacity: 0.4},
+                    ]}>
+                    <ChevronLeft size={14} color={Colors.textPrimary} />
+                  </Pressable>
+                  <Pressable
+                    disabled={dbOffset + 15 >= totalRows}
+                    onPress={() => setDbOffset(o => o + 15)}
+                    style={[
+                      styles.pageBtn,
+                      dbOffset + 15 >= totalRows && {opacity: 0.4},
+                    ]}>
+                    <ChevronRight size={14} color={Colors.textPrimary} />
+                  </Pressable>
                 </View>
-              ))}
+              </View>
+
+              {(tableData?.rows || []).map((row, idx) => {
+                const entries = Object.entries(row).slice(0, 4);
+                return (
+                  <Pressable
+                    key={idx}
+                    onPress={() => setSelectedRow(row)}
+                    style={styles.dbRowCard}>
+                    {entries.map(([k, v]) => (
+                      <View key={k} style={styles.dbKvRow}>
+                        <Text style={styles.dbKey}>{k}:</Text>
+                        <Text numberOfLines={1} style={styles.dbVal}>
+                          {String(v ?? 'null')}
+                        </Text>
+                      </View>
+                    ))}
+                  </Pressable>
+                );
+              })}
             </GlassCard>
           </View>
         )}
 
         {subTab === 'security' && (
           <View style={styles.sectionGap}>
+            {auditLogs.length === 0 && (
+              <GlassCard style={styles.card}>
+                <Text style={styles.muted}>No security audit events recorded yet.</Text>
+              </GlassCard>
+            )}
             {auditLogs.map(log => (
               <GlassCard
                 key={log.id}
                 variant={log.status === 'failed' ? 'danger' : 'default'}
                 style={styles.card}>
                 <View style={styles.rowBetween}>
-                  <Text style={styles.itemTitle}>{log.action_name}</Text>
+                  <Text style={[styles.itemTitle, {flex: 1, minWidth: 0}]}>
+                    {log.action_name}
+                  </Text>
                   <StatusBadge
                     status={
                       log.status === 'success'
@@ -364,6 +474,35 @@ export const ConsumptionScreen: React.FC = () => {
           </View>
         )}
       </ScrollView>
+
+      {/* Full DB Row Inspector Modal */}
+      <Modal
+        visible={Boolean(selectedRow)}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setSelectedRow(null)}>
+        <View style={styles.modalOverlay}>
+          <GlassCard variant="featured" style={styles.modalCard}>
+            <View style={styles.rowBetween}>
+              <Text style={Typography.h2}>Row Inspector ({selectedTable})</Text>
+              <Pressable onPress={() => setSelectedRow(null)} style={{padding: 4}}>
+                <X size={16} color={Colors.textSecondary} />
+              </Pressable>
+            </View>
+            <ScrollView style={{maxHeight: 340}}>
+              {selectedRow &&
+                Object.entries(selectedRow).map(([k, v]) => (
+                  <View key={k} style={styles.modalRowField}>
+                    <Text style={styles.dbKey}>{k}</Text>
+                    <Text selectable style={styles.monoRow}>
+                      {typeof v === 'object' ? JSON.stringify(v, null, 2) : String(v ?? 'null')}
+                    </Text>
+                  </View>
+                ))}
+            </ScrollView>
+          </GlassCard>
+        </View>
+      </Modal>
     </View>
   );
 };
@@ -374,21 +513,24 @@ const styles = StyleSheet.create({
     backgroundColor: Colors.bgBase,
   },
   subBar: {
-    maxHeight: 50,
     borderBottomWidth: 1,
     borderBottomColor: Colors.borderSubtle,
     backgroundColor: Colors.bgElevated,
+    paddingVertical: 8,
   },
   subBarContent: {
-    paddingHorizontal: 14,
-    alignItems: 'center',
-    gap: 8,
-  },
-  subPill: {
     flexDirection: 'row',
+    paddingHorizontal: 10,
     alignItems: 'center',
     gap: 6,
-    paddingHorizontal: 12,
+  },
+  subPill: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 5,
+    paddingHorizontal: 6,
     paddingVertical: 7,
     borderRadius: Radii.sm,
     backgroundColor: Colors.bgCard,
@@ -418,8 +560,8 @@ const styles = StyleSheet.create({
   },
   gaugeCard: {
     flex: 1,
-    minWidth: 140,
-    padding: 16,
+    minWidth: 130,
+    padding: 14,
     alignItems: 'center',
     gap: 8,
   },
@@ -435,8 +577,8 @@ const styles = StyleSheet.create({
     fontWeight: '500',
   },
   card: {
-    padding: 16,
-    gap: 12,
+    padding: 15,
+    gap: 11,
   },
   muted: {
     fontSize: 12,
@@ -448,6 +590,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: 10,
+    flexWrap: 'wrap',
   },
   inputRow: {
     flexDirection: 'row',
@@ -455,6 +598,7 @@ const styles = StyleSheet.create({
   },
   input: {
     flex: 1,
+    minWidth: 0,
     height: 38,
     backgroundColor: Colors.bgInput,
     borderWidth: 1,
@@ -482,17 +626,52 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 5,
-    paddingHorizontal: 12,
-    height: 36,
+    paddingHorizontal: 11,
+    height: 34,
     borderRadius: Radii.sm,
     borderWidth: 1,
     borderColor: Colors.borderActive,
     backgroundColor: Colors.tealGlow,
   },
   secondaryBtnText: {
-    fontSize: 12,
+    fontSize: 11.5,
     fontWeight: '600',
     color: Colors.teal,
+  },
+  pageBtn: {
+    width: 32,
+    height: 32,
+    borderRadius: Radii.sm,
+    backgroundColor: Colors.bgElevated,
+    borderWidth: 1,
+    borderColor: Colors.borderSubtle,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  dbRowCard: {
+    padding: 10,
+    borderRadius: Radii.sm,
+    backgroundColor: Colors.bgElevated,
+    borderWidth: 1,
+    borderColor: Colors.borderSubtle,
+    gap: 4,
+  },
+  dbKvRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  dbKey: {
+    fontSize: 10.5,
+    fontWeight: '700',
+    color: Colors.teal,
+    fontFamily: Typography.monoFamily,
+  },
+  dbVal: {
+    flex: 1,
+    minWidth: 0,
+    fontSize: 11.5,
+    color: Colors.textSecondary,
   },
   itemRow: {
     flexDirection: 'row',
@@ -515,11 +694,30 @@ const styles = StyleSheet.create({
     marginTop: 2,
   },
   monoRow: {
-    fontSize: 11,
+    fontSize: 11.5,
     color: Colors.textSecondary,
     fontFamily: Typography.monoFamily,
   },
   iconBtn: {
     padding: 6,
+  },
+  modalOverlay: {
+    flex: 1,
+    backgroundColor: Colors.bgOverlay,
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: 20,
+  },
+  modalCard: {
+    width: '100%',
+    maxWidth: 440,
+    padding: 18,
+    gap: 12,
+  },
+  modalRowField: {
+    paddingVertical: 6,
+    borderBottomWidth: 1,
+    borderBottomColor: Colors.borderSubtle,
+    gap: 2,
   },
 });

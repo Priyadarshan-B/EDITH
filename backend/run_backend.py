@@ -7,10 +7,12 @@ import os
 import sys
 from pathlib import Path
 
-# Add backend directory to Python path
+# Add project root and backend directory to Python path
 backend_dir = Path(__file__).resolve().parent
-if str(backend_dir) not in sys.path:
-    sys.path.insert(0, str(backend_dir))
+project_root = backend_dir.parent
+for _p in (str(project_root), str(backend_dir)):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
 
 import uvicorn
 from edith.config import settings

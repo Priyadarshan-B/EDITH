@@ -176,7 +176,7 @@ class ApiClient {
     conversationId: string | null,
     onStart: (convId: string, msgId: string, model: string) => void,
     onToken: (token: string) => void,
-    onDone: (convId: string) => void,
+    onDone: (convId: string, spokenText?: string) => void,
     onError: (error: string) => void,
   ): () => void {
     const xhr = new XMLHttpRequest();
@@ -207,7 +207,7 @@ class ApiClient {
             onToken(event.content);
           } else if (event.type === 'done') {
             finished = true;
-            onDone(event.conversation_id);
+            onDone(event.conversation_id, event.spoken_text);
           } else if (event.type === 'error') {
             finished = true;
             onError(event.error || 'Streaming error');

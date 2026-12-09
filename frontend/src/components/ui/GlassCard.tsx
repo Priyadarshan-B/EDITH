@@ -1,6 +1,5 @@
 import React from 'react';
 import {StyleSheet, View, ViewStyle} from 'react-native';
-import Animated, {FadeInDown} from 'react-native-reanimated';
 import {Colors, Radii} from '../../theme/tokens';
 
 interface GlassCardProps {
@@ -14,7 +13,6 @@ export const GlassCard: React.FC<GlassCardProps> = ({
   children,
   variant = 'default',
   style,
-  delay = 0,
 }) => {
   const borderColor =
     variant === 'featured'
@@ -24,8 +22,7 @@ export const GlassCard: React.FC<GlassCardProps> = ({
         : Colors.borderSubtle;
 
   return (
-    <Animated.View
-      entering={FadeInDown.duration(320).delay(delay)}
+    <View
       style={[
         styles.card,
         {borderColor},
@@ -34,7 +31,7 @@ export const GlassCard: React.FC<GlassCardProps> = ({
       ]}>
       {variant === 'featured' && <View style={styles.topGlowStrip} />}
       {children}
-    </Animated.View>
+    </View>
   );
 };
 
@@ -50,9 +47,9 @@ const styles = StyleSheet.create({
     backgroundColor: '#0E171E',
     shadowColor: Colors.cyan,
     shadowOffset: {width: 0, height: 0},
-    shadowOpacity: 0.18,
-    shadowRadius: 18,
-    elevation: 6,
+    shadowOpacity: 0.16,
+    shadowRadius: 16,
+    elevation: 4,
   },
   topGlowStrip: {
     position: 'absolute',
@@ -61,6 +58,6 @@ const styles = StyleSheet.create({
     right: 0,
     height: 1.5,
     backgroundColor: Colors.teal,
-    opacity: 0.75,
+    opacity: 0.85,
   },
 });

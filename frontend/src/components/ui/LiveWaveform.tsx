@@ -1,73 +1,72 @@
-import React, {useEffect} from 'react';
-import {StyleSheet, View} from 'react-native';
-import Animated, {
-  useAnimatedStyle,
-  useSharedValue,
-  withDelay,
-  withRepeat,
-  withSequence,
-  withTiming,
-} from 'react-native-reanimated';
+import React, {useEffect, useRef} from 'react';
+import {Animated, Platform, StyleSheet, View} from 'react-native';
 import {Colors} from '../../theme/tokens';
+import {useVoiceStore} from '../../stores/voiceStore';
 
 interface LiveWaveformProps {
   active?: boolean;
-  audioLevel?: number;
   bars?: number;
   color?: string;
+  reactiveAudio?: boolean;
 }
 
-const WaveBar: React.FC<{
-  index: number;
-  active: boolean;
-  audioLevel: number;
-  color: string;
-}> = ({index, active, audioLevel, color}) => {
-  const height = useSharedValue(4);
-
-  useEffect(() => {
-    if (!active) {
-      height.value = withTiming(3, {duration: 240});
-      return;
-    }
-    const baseMax = 6 + ((index * 7) % 12) + Math.round((audioLevel / 100) * 10);
-    height.value = withDelay(
-      index * 45,
-      withRepeat(
-        withSequence(
-          withTiming(baseMax, {duration: 380}),
-          withTiming(4, {duration: 380}),
-        ),
-        -1,
-        true,
-      ),
-    );
-  }, [active, audioLevel, index, height]);
-
-  const style = useAnimatedStyle(() => ({
-    height: height.value,
-  }));
-
-  return <Animated.View style={[styles.bar, {backgroundColor: color}, style]} />;
-};
+const BAR_PHASES = [0.4, 0.85, 0.55, 1.0, 0.7, 0.95, 0.45, 0.8, 0.6, 0.9, 0.5, 0.75];
 
 export const LiveWaveform: React.FC<LiveWaveformProps> = ({
   active = true,
-  audioLevel = 0,
-  bars = 14,
+  bars = 10,
   color = Colors.teal,
+  reactiveAudio = false,
 }) => {
+  const audioLevel = useVoiceStore(s => (reactiveAudio ? s.audioLevel : 0));
+  const phase = useRef(new Animated.Value(0)).current;
+
+  useEffect(() => {
+    if (!active) {
+      phase.setValue(0.2);
+      return;
+    }
+    const anim = Animated.loop(
+      Animated.sequence([
+        Animated.timing(phase, {
+          toValue: 1,
+          duration: 620,
+          useNativeDriver: Platform.OS !== 'web',
+        }),
+        Animated.timing(phase, {
+          toValue: 0.25,
+          duration: 620,
+          useNativeDriver: Platform.OS !== 'web',
+        }),
+      ]),
+    );
+    anim.start();
+    return () => anim.stop();
+  }, [active, phase]);
+
+  const audioBoost = reactiveAudio ? 0.5 + (audioLevel / 100) * 0.8 : 1;
+
   return (
     <View style={styles.row}>
-      {Array.from({length: bars}).map((_, i) => (
-        <WaveBar
-          key={i}
-          index={i}
-          active={active}
-          audioLevel={audioLevel}
-          color={color}
-        />
-      ))}
+      {Array.from({length: bars}).map((_, i) => {
+        const weight = BAR_PHASES[i % BAR_PHASES.length] * audioBoost;
+        const scaleY = phase.interpolate({
+          inputRange: [0, 1],
+          outputRange: [0.22, Math.min(1.2, weight)],
+        });
+        return (
+          <Animated.View
+            key={i}
+            style={[
+              styles.bar,
+              {
+                backgroundColor: color,
+                transform: [{scaleY}],
+              },
+            ]}
+          />
+        );
+      })}
     </View>
   );
 };
@@ -76,11 +75,12 @@ const styles = StyleSheet.create({
   row: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 2.5,
-    height: 22,
+    gap: 3,
+    height: 20,
   },
   bar: {
-    width: 2,
-    borderRadius: 1,
+    width: 2.5,
+    height: 18,
+    borderRadius: 1.5,
   },
 });
