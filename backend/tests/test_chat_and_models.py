@@ -53,23 +53,37 @@ async def test_model_manager_switching():
     """Verify dynamic switching between models."""
     info = await model_manager.get_available_models()
     assert "suggested_local_models" in info
-    assert len(info["suggested_local_models"]) >= 3
+    # Only models already installed in Ollama are offered (no downloads).
+    assert all(m.get("installed") for m in info["suggested_local_models"])
 
     # Switch to 7B model
     switch_res = await model_manager.switch_model("qwen2.5:7b", "ollama")
     assert switch_res["status"] == "success"
     assert model_manager.active_model_name == "qwen2.5:7b"
 
-    # Switch back to 3B
-    await model_manager.switch_model("qwen2.5:3b", "ollama")
-    assert model_manager.active_model_name == "qwen2.5:3b"
+    # Switch to gemma4:e2b WITHOUT explicit provider to verify future/gemma local Ollama routing
+    gemma_res = await model_manager.switch_model("gemma4:e2b")
+    assert gemma_res["status"] == "success"
+    assert gemma_res["provider"] == "ollama"
+    assert model_manager.active_model_name == "gemma4:e2b"
+
+    # Switch to any future Ollama tag dynamically
+    future_res = await model_manager.switch_model("phi4:mini")
+    assert future_res["provider"] == "ollama"
+    await model_manager.switch_model("gemma4:e2b", "ollama")
 
 
 def test_conversation_lifecycle_and_streaming(client):
     """Verify creating conversations, streaming tokens via SSE, and verifying DB storage."""
     # Inject Mock Provider for deterministic token streaming
-    original_provider = model_manager.active_provider
-    model_manager.active_provider = MockLLMProvider(model_name="mock-edith")
+    from edith.providers.manager import RouteDecision
+
+    original_plan = model_manager.plan_route
+
+    async def mock_plan(_prompt):
+        return [(MockLLMProvider(model_name="mock-edith"), RouteDecision("offline_local", "mock", "mock-edith", "test"))]
+
+    model_manager.plan_route = mock_plan
 
     try:
         # 1. Create a conversation
@@ -82,7 +96,7 @@ def test_conversation_lifecycle_and_streaming(client):
         # 2. Stream tokens via SSE endpoint
         payload = {
             "conversation_id": conv_id,
-            "messages": [{"role": "user", "content": "Execute system status check."}],
+            "messages": [{"role": "user", "content": "Give me a short status update on the mission."}],
         }
         stream_res = client.post("/api/v1/chat/stream", json=payload)
         assert stream_res.status_code == 200
@@ -100,7 +114,7 @@ def test_conversation_lifecycle_and_streaming(client):
         messages = history_res.json()
         assert len(messages) == 2
         assert messages[0]["role"] == "user"
-        assert messages[0]["content"] == "Execute system status check."
+        assert messages[0]["content"] == "Give me a short status update on the mission."
         assert messages[1]["role"] == "assistant"
         assert "Protocol verified. EDITH is standing by." in messages[1]["content"]
 
@@ -119,4 +133,4 @@ def test_conversation_lifecycle_and_streaming(client):
         assert check_del.status_code == 404
 
     finally:
-        model_manager.active_provider = original_provider
+        model_manager.plan_route = original_plan

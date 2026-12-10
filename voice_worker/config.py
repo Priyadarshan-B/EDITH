@@ -18,19 +18,27 @@ class WakeWordWorkerConfig(BaseModel):
     model_name: str = "hey_edith"
     threshold: float = 0.75
     inference_framework: str = "onnx"
+    # Phrase spotting (Whisper on short speech bursts) for "Hey/Hi EDITH", "Hey/Hi Bulbasaur"...
+    settings_file: Path = Path("data/wake_words.json")
+    spotter_model: str = "base.en"       # small + fast; falls back to the main STT model
+    spot_silence_ms: int = 400            # end of a burst while idle
+    spot_max_seconds: float = 6.0         # longest burst that is checked
+    spot_min_seconds: float = 0.35        # shorter bursts are clicks / noise
+    allow_pretrained_models: bool = False # bundled openWakeWord models wake on other names
 
 
 class VADWorkerConfig(BaseModel):
     threshold: float = 0.5
     min_speech_duration_ms: int = 250
-    min_silence_duration_ms: int = 700  # End of speech threshold
+    min_silence_duration_ms: int = 600  # End of speech threshold
 
 
 class STTWorkerConfig(BaseModel):
-    model_size: str = "base.en"
+    model_size: str = "small.en"
     compute_type: str = "int8"
     device: str = "cpu"
     threads: int = 4
+    beam_size: int = 2  # 1-2 is much faster than 5 with almost the same accuracy for commands
 
 
 class TTSWorkerConfig(BaseModel):

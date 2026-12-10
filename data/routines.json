@@ -1,0 +1,64 @@
+[
+  {
+    "id": "a885e6953a",
+    "name": "Work mode",
+    "description": "Get ready to code: editor, GitHub, comfortable volume and today's tasks.",
+    "steps": [
+      "open vscode",
+      "open github.com",
+      "set volume to 30",
+      "show my tasks"
+    ],
+    "schedule_time": null,
+    "schedule_days": [],
+    "enabled": true,
+    "created_at": "2026-12-11T02:09:47",
+    "last_run": "2026-12-11T02:37:11",
+    "last_status": "completed"
+  },
+  {
+    "id": "b115f6f145",
+    "name": "Focus mode",
+    "description": "Silence the PC and show what matters.",
+    "steps": [
+      "mute",
+      "show my tasks"
+    ],
+    "schedule_time": null,
+    "schedule_days": [],
+    "enabled": true,
+    "created_at": "2026-12-11T02:09:47",
+    "last_run": null,
+    "last_status": null
+  },
+  {
+    "id": "908af992f9",
+    "name": "Status check",
+    "description": "Quick health report of this PC and the current project.",
+    "steps": [
+      "pc status",
+      "git status"
+    ],
+    "schedule_time": null,
+    "schedule_days": [],
+    "enabled": true,
+    "created_at": "2026-12-11T02:09:47",
+    "last_run": "2026-12-11T02:14:11",
+    "last_status": "completed"
+  },
+  {
+    "id": "b9384f26f5",
+    "name": "Break time",
+    "description": "Pause the music and lock the PC.",
+    "steps": [
+      "pause music",
+      "lock my pc"
+    ],
+    "schedule_time": null,
+    "schedule_days": [],
+    "enabled": true,
+    "created_at": "2026-12-11T02:09:47",
+    "last_run": null,
+    "last_status": null
+  }
+]

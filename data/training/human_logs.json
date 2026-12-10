@@ -1,10 +1,297 @@
 [
   {
-    "id": "log_1796391972249",
-    "title": "Distilled Online Knowledge (gemini-2.5-pro)",
-    "details": "Learned from query 'tdy news in india...' to enrich future offline responses.",
+    "id": "log_1796939201548",
+    "title": "Distilled Online Knowledge (openai/gpt-oss-120b)",
+    "details": "Learned from query 'latest AI news today...' to enrich future offline responses.",
     "category": "synced",
-    "timestamp": "2026-12-04 07:16 PM"
+    "timestamp": "2026-12-11 03:16 AM"
+  },
+  {
+    "id": "log_1796939174583",
+    "title": "Distilled Online Knowledge (openai/gpt-oss-120b)",
+    "details": "Learned from query 'what is a closure in javascript...' to enrich future offline responses.",
+    "category": "synced",
+    "timestamp": "2026-12-11 03:16 AM"
+  },
+  {
+    "id": "log_1796937051621",
+    "title": "Personalization Cycle Completed (34 Pairs)",
+    "details": "Compiled 34 interaction pairs and verified habits into your personal dataset. Personalized offline model definition updated at 'data\\training\\Modelfile.edith'.",
+    "category": "optimized",
+    "timestamp": "2026-12-11 02:40 AM"
+  },
+  {
+    "id": "log_1796937051451",
+    "title": "Personalization Cycle Completed (34 Pairs)",
+    "details": "Compiled 34 interaction pairs and verified habits into your personal dataset. Personalized offline model definition updated at 'data\\training\\Modelfile.edith'.",
+    "category": "optimized",
+    "timestamp": "2026-12-11 02:40 AM"
+  },
+  {
+    "id": "log_1796937051299",
+    "title": "Personalization Cycle Completed (34 Pairs)",
+    "details": "Compiled 34 interaction pairs and verified habits into your personal dataset. Personalized offline model definition updated at 'data\\training\\Modelfile.edith'.",
+    "category": "optimized",
+    "timestamp": "2026-12-11 02:40 AM"
+  },
+  {
+    "id": "log_1796937050938",
+    "title": "Personalization Cycle Completed (34 Pairs)",
+    "details": "Compiled 34 interaction pairs and verified habits into your personal dataset. Personalized offline model definition updated at 'data\\training\\Modelfile.edith'.",
+    "category": "optimized",
+    "timestamp": "2026-12-11 02:40 AM"
+  },
+  {
+    "id": "log_1796937050433",
+    "title": "Personalization Cycle Completed (34 Pairs)",
+    "details": "Compiled 34 interaction pairs and verified habits into your personal dataset. Personalized offline model definition updated at 'data\\training\\Modelfile.edith'.",
+    "category": "optimized",
+    "timestamp": "2026-12-11 02:40 AM"
+  },
+  {
+    "id": "log_1796937048984",
+    "title": "Personalization Engine Enabled",
+    "details": "Automatic background dataset compilation and habit training is now enabled.",
+    "category": "system",
+    "timestamp": "2026-12-11 02:40 AM"
+  },
+  {
+    "id": "log_1796937047827",
+    "title": "Personalization Engine Paused",
+    "details": "Automatic background dataset compilation and habit training is now paused.",
+    "category": "system",
+    "timestamp": "2026-12-11 02:40 AM"
+  },
+  {
+    "id": "log_1796937046672",
+    "title": "Personalization Cycle Completed (34 Pairs)",
+    "details": "Compiled 34 interaction pairs and verified habits into your personal dataset. Personalized offline model definition updated at 'data\\training\\Modelfile.edith'.",
+    "category": "optimized",
+    "timestamp": "2026-12-11 02:40 AM"
+  },
+  {
+    "id": "log_1796937044153",
+    "title": "Personalization Cycle Completed (34 Pairs)",
+    "details": "Compiled 34 interaction pairs and verified habits into your personal dataset. Personalized offline model definition updated at 'data\\training\\Modelfile.edith'.",
+    "category": "optimized",
+    "timestamp": "2026-12-11 02:40 AM"
+  },
+  {
+    "id": "log_1796936640826",
+    "title": "Learned Command Pattern (launch_application)",
+    "details": "Captured command 'Open vs code' for faster local intent routing.",
+    "category": "learned",
+    "timestamp": "2026-12-11 02:34 AM"
+  },
+  {
+    "id": "log_1796936597952",
+    "title": "Distilled Online Knowledge (openai/gpt-oss-120b)",
+    "details": "Learned from query 'Today's news in Tamil Nadu....' to enrich future offline responses.",
+    "category": "synced",
+    "timestamp": "2026-12-11 02:33 AM"
+  },
+  {
+    "id": "log_1796936395013",
+    "title": "Learned Command Pattern (system_control)",
+    "details": "Captured command 'pc status' for faster local intent routing.",
+    "category": "learned",
+    "timestamp": "2026-12-11 02:29 AM"
+  },
+  {
+    "id": "log_1796935463583",
+    "title": "Distilled Online Knowledge (openai/gpt-oss-120b)",
+    "details": "Learned from query 'what's new in AI news this week...' to enrich future offline responses.",
+    "category": "synced",
+    "timestamp": "2026-12-11 02:14 AM"
+  },
+  {
+    "id": "log_1796935452750",
+    "title": "Learned Command Pattern (system_control)",
+    "details": "Captured command 'pc status' for faster local intent routing.",
+    "category": "learned",
+    "timestamp": "2026-12-11 02:14 AM"
+  },
+  {
+    "id": "log_1796934981910",
+    "title": "Distilled Online Knowledge (openai/gpt-oss-120b)",
+    "details": "Learned from query 'what is the latest news in AI this week...' to enrich future offline responses.",
+    "category": "synced",
+    "timestamp": "2026-12-11 02:06 AM"
+  },
+  {
+    "id": "log_1796933944308",
+    "title": "Distilled Online Knowledge (openai/gpt-oss-120b)",
+    "details": "Learned from query 'explain in detail step by step how a rainbow forms, in 3 sen...' to enrich future offline responses.",
+    "category": "synced",
+    "timestamp": "2026-12-11 01:49 AM"
+  },
+  {
+    "id": "log_1796811546798",
+    "title": "Learned Command Pattern (manage_tasks)",
+    "details": "Captured command 'Add task in DB, name as need to finish EDITH.' for faster local intent routing.",
+    "category": "learned",
+    "timestamp": "2026-12-09 03:49 PM"
+  },
+  {
+    "id": "log_1796811483123",
+    "title": "Distilled Online Knowledge (gemini-2.5-pro)",
+    "details": "Learned from query 'Give me about sports news....' to enrich future offline responses.",
+    "category": "synced",
+    "timestamp": "2026-12-09 03:48 PM"
+  },
+  {
+    "id": "log_1796811446134",
+    "title": "Distilled Online Knowledge (gemini-2.5-pro)",
+    "details": "Learned from query 'Give me the todays news in Tamil Nadu....' to enrich future offline responses.",
+    "category": "synced",
+    "timestamp": "2026-12-09 03:47 PM"
+  },
+  {
+    "id": "log_1796810886784",
+    "title": "Distilled Online Knowledge (mock-edith)",
+    "details": "Learned from query 'Execute system status check....' to enrich future offline responses.",
+    "category": "synced",
+    "timestamp": "2026-12-09 03:38 PM"
+  },
+  {
+    "id": "log_1796807966515",
+    "title": "Distilled Online Knowledge (mock-edith)",
+    "details": "Learned from query 'Execute system status check....' to enrich future offline responses.",
+    "category": "synced",
+    "timestamp": "2026-12-09 02:49 PM"
+  },
+  {
+    "id": "log_1796806084717",
+    "title": "Distilled Online Knowledge (mock-edith)",
+    "details": "Learned from query 'Execute system status check....' to enrich future offline responses.",
+    "category": "synced",
+    "timestamp": "2026-12-09 02:18 PM"
+  },
+  {
+    "id": "log_1796805527958",
+    "title": "Distilled Online Knowledge (mock-edith)",
+    "details": "Learned from query 'Execute system status check....' to enrich future offline responses.",
+    "category": "synced",
+    "timestamp": "2026-12-09 02:08 PM"
+  },
+  {
+    "id": "log_1796801262277",
+    "title": "Distilled Online Knowledge (mock-edith)",
+    "details": "Learned from query 'Execute system status check....' to enrich future offline responses.",
+    "category": "synced",
+    "timestamp": "2026-12-09 12:57 PM"
+  },
+  {
+    "id": "log_1796800080976",
+    "title": "Distilled Online Knowledge (gemini-2.5-pro)",
+    "details": "Learned from query 'ask in my TV today I need to keep biometric at 1:00 p.m....' to enrich future offline responses.",
+    "category": "synced",
+    "timestamp": "2026-12-09 12:38 PM"
+  },
+  {
+    "id": "log_1796800036696",
+    "title": "Distilled Online Knowledge (gemini-2.5-pro)",
+    "details": "Learned from query 'what are the top of you can do now...' to enrich future offline responses.",
+    "category": "synced",
+    "timestamp": "2026-12-09 12:37 PM"
+  },
+  {
+    "id": "log_1796799340856",
+    "title": "Distilled Online Knowledge (mock-edith)",
+    "details": "Learned from query 'Execute system status check....' to enrich future offline responses.",
+    "category": "synced",
+    "timestamp": "2026-12-09 12:25 PM"
+  },
+  {
+    "id": "log_1796720000293",
+    "title": "Distilled Online Knowledge (mock-edith)",
+    "details": "Learned from query 'Execute system status check....' to enrich future offline responses.",
+    "category": "synced",
+    "timestamp": "2026-12-08 02:23 PM"
+  },
+  {
+    "id": "log_1796718736738",
+    "title": "Distilled Online Knowledge (mock-edith)",
+    "details": "Learned from query 'Execute system status check....' to enrich future offline responses.",
+    "category": "synced",
+    "timestamp": "2026-12-08 02:02 PM"
+  },
+  {
+    "id": "log_1796718675267",
+    "title": "Distilled Online Knowledge (mock-edith)",
+    "details": "Learned from query 'Execute system status check....' to enrich future offline responses.",
+    "category": "synced",
+    "timestamp": "2026-12-08 02:01 PM"
+  },
+  {
+    "id": "log_1796718397054",
+    "title": "Distilled Online Knowledge (mock-edith)",
+    "details": "Learned from query 'Execute system status check....' to enrich future offline responses.",
+    "category": "synced",
+    "timestamp": "2026-12-08 01:56 PM"
+  },
+  {
+    "id": "log_1795687727692",
+    "title": "Learned Command Pattern (manage_tasks)",
+    "details": "Captured command 'What are my plans' for faster local intent routing.",
+    "category": "learned",
+    "timestamp": "2026-11-26 03:38 PM"
+  },
+  {
+    "id": "log_1795687321759",
+    "title": "Distilled Online Knowledge (mock-edith)",
+    "details": "Learned from query 'Execute system status check....' to enrich future offline responses.",
+    "category": "synced",
+    "timestamp": "2026-11-26 03:32 PM"
+  },
+  {
+    "id": "log_1795687002261",
+    "title": "Distilled Online Knowledge (gemini-2.5-pro)",
+    "details": "Learned from query 'Hey EDITH, how are you and what can you help me with?...' to enrich future offline responses.",
+    "category": "synced",
+    "timestamp": "2026-11-26 03:26 PM"
+  },
+  {
+    "id": "log_1795686835573",
+    "title": "Distilled Online Knowledge (mock-edith)",
+    "details": "Learned from query 'Execute system status check....' to enrich future offline responses.",
+    "category": "synced",
+    "timestamp": "2026-11-26 03:23 PM"
+  },
+  {
+    "id": "log_1795686768597",
+    "title": "Learned Command Pattern (manage_tasks)",
+    "details": "Captured command 'What are my plans' for faster local intent routing.",
+    "category": "learned",
+    "timestamp": "2026-11-26 03:22 PM"
+  },
+  {
+    "id": "log_1795674905373",
+    "title": "Distilled Online Knowledge (mock-edith)",
+    "details": "Learned from query 'Execute system status check....' to enrich future offline responses.",
+    "category": "synced",
+    "timestamp": "2026-11-26 12:05 PM"
+  },
+  {
+    "id": "log_1795671879071",
+    "title": "Distilled Online Knowledge (gemini-2.5-pro)",
+    "details": "Learned from query 'what about tdys news...' to enrich future offline responses.",
+    "category": "synced",
+    "timestamp": "2026-11-26 11:14 AM"
+  },
+  {
+    "id": "log_1795671848382",
+    "title": "Learned Command Pattern (launch_application)",
+    "details": "Captured command 'open vs code' for faster local intent routing.",
+    "category": "learned",
+    "timestamp": "2026-11-26 11:14 AM"
+  },
+  {
+    "id": "log_1795670188017",
+    "title": "Learned Command Pattern (system_hardware_diagnostic)",
+    "details": "Captured command 'Perform a system hardware diagnostic. Analyze CPU utilizatio' for faster local intent routing.",
+    "category": "learned",
+    "timestamp": "2026-11-26 10:46 AM"
   },
   {
     "id": "log_1795634812159",
@@ -61,68 +348,5 @@
     "details": "Captured command 'Perform a system hardware diagnostic. Analyze CPU utilizatio' for faster local intent routing.",
     "category": "learned",
     "timestamp": "2026-11-25 11:23 PM"
-  },
-  {
-    "id": "log_1795600899907",
-    "title": "Distilled Online Knowledge (mock-edith)",
-    "details": "Learned from query 'Execute system status check....' to enrich future offline responses.",
-    "category": "synced",
-    "timestamp": "2026-11-25 03:31 PM"
-  },
-  {
-    "id": "log_1795599864989",
-    "title": "Distilled Online Knowledge (mock-edith)",
-    "details": "Learned from query 'Execute system status check....' to enrich future offline responses.",
-    "category": "synced",
-    "timestamp": "2026-11-25 03:14 PM"
-  },
-  {
-    "id": "log_1795599767710",
-    "title": "Learned Command Pattern (launch_application)",
-    "details": "Captured command 'open vs code' for faster local intent routing.",
-    "category": "learned",
-    "timestamp": "2026-11-25 03:12 PM"
-  },
-  {
-    "id": "log_1795599747875",
-    "title": "Learned Command Pattern (launch_application)",
-    "details": "Captured command 'open file manager' for faster local intent routing.",
-    "category": "learned",
-    "timestamp": "2026-11-25 03:12 PM"
-  },
-  {
-    "id": "log_1795599656677",
-    "title": "Distilled Online Knowledge (llama-3.3-70b-versatile)",
-    "details": "Learned from query 'Whats tdy plan?...' to enrich future offline responses.",
-    "category": "synced",
-    "timestamp": "2026-11-25 03:10 PM"
-  },
-  {
-    "id": "log_1795598712871",
-    "title": "Distilled Online Knowledge (mock-edith)",
-    "details": "Learned from query 'Execute system status check....' to enrich future offline responses.",
-    "category": "synced",
-    "timestamp": "2026-11-25 02:55 PM"
-  },
-  {
-    "id": "log_1794643640540",
-    "title": "Personalization Cycle Completed (15 Pairs)",
-    "details": "Compiled 15 interaction pairs and verified habits into your personal dataset. Personalized offline model definition updated at 'data\\training\\Modelfile.edith'.",
-    "category": "optimized",
-    "timestamp": "2026-11-14 01:37 PM"
-  },
-  {
-    "id": "log_init_1",
-    "title": "Continuous Learning Engine Initialized",
-    "details": "EDITH is actively observing your workflow, preferred apps, and commands to personalize local offline intelligence.",
-    "category": "system",
-    "timestamp": "2026-11-14 12:43 PM"
-  },
-  {
-    "id": "log_init_2",
-    "title": "Operator Preferences Synchronized",
-    "details": "Operator address protocol locked to 'Boss' / 'Sir' with natural female vocalization profile.",
-    "category": "learned",
-    "timestamp": "2026-11-14 12:43 PM"
   }
 ]

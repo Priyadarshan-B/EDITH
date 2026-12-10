@@ -29,8 +29,13 @@ wheels/
 .coverage
 htmlcov/
 
-# Local databases
+# Local databases (never commit live SQLite files: mixing a .db with a different -wal corrupts it)
 data/*.db
+data/*.db-wal
+data/*.db-shm
+data/*.db-journal
+data/corrupt-backup-*/
+data/llm_routing.json
 data/chroma/
 *.sqlite3
 
@@ -62,3 +67,12 @@ data/mcp_memory.jsonl
 OllamaSetup.exe
 
 
+
+# Local runtime data (personal, machine-specific)
+data/backups/
+data/ocr/
+data/sentry/
+data/screenshots/
+backend/data/chroma/
+backend/data/training/
+.vscode/settings.json

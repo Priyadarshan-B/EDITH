@@ -47,3 +47,6 @@ google-antigravity>=0.1.0
 # Testing & Dev
 pytest>=8.2.0
 pytest-asyncio>=0.23.7
+pycaw>=20240316
+pyperclip>=1.8
+pypdf>=4.0

@@ -23,7 +23,7 @@ class ConnectionManager:
     async def connect(self, websocket: WebSocket):
         await websocket.accept()
         self.active_connections.add(websocket)
-        logger.info(f"WebSocket client connected. Active count: {len(self.active_connections)}")
+        logger.debug(f"WebSocket client connected. Active count: {len(self.active_connections)}")
         
         # Start background telemetry broadcaster if not running
         if self._telemetry_task is None or self._telemetry_task.done():
@@ -32,7 +32,7 @@ class ConnectionManager:
     def disconnect(self, websocket: WebSocket):
         if websocket in self.active_connections:
             self.active_connections.remove(websocket)
-            logger.info(f"WebSocket client disconnected. Active count: {len(self.active_connections)}")
+            logger.debug(f"WebSocket client disconnected. Active count: {len(self.active_connections)}")
 
     async def broadcast(self, message_type: str, payload: Dict[str, Any]):
         """Broadcasts a JSON envelope to all connected clients."""

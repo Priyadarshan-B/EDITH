@@ -12,17 +12,21 @@ from typing import AsyncGenerator, List, Dict, Any, Optional
 import httpx
 from loguru import logger
 
-from edith.providers.base import BaseLLMProvider
+from edith.providers.base import BaseLLMProvider, ProviderUnavailable
 
 
 GEMINI_PREFERRED_MODELS = [
-    "gemini-2.5-pro",
     "gemini-2.5-flash",
+    "gemini-flash-latest",
+    "gemini-2.5-pro",
     "gemini-pro-latest",
     "gemini-flash-latest",
     "gemini-3.1-pro-preview",
     "gemini-3-flash-preview",
 ]
+
+# Models that answered 404 (retired / not enabled for this key). Skipped for the rest of the process.
+_DEAD_MODELS: set = set()
 
 _LEGACY_MODEL_MAP = {
     "gemini-1.5-pro": "gemini-2.5-pro",
@@ -38,7 +42,7 @@ class GeminiCloudProvider(BaseLLMProvider):
 
     def __init__(
         self,
-        model_name: str = "gemini-2.5-pro",
+        model_name: str = "gemini-2.5-flash",
         api_key: Optional[str] = None,
         config: Optional[Dict[str, Any]] = None,
     ):
@@ -54,7 +58,7 @@ class GeminiCloudProvider(BaseLLMProvider):
         for m in GEMINI_PREFERRED_MODELS:
             if m not in candidates:
                 candidates.append(m)
-        return candidates
+        return [c for c in candidates if c not in _DEAD_MODELS][:4]
 
     async def generate_stream(
         self,
@@ -64,10 +68,7 @@ class GeminiCloudProvider(BaseLLMProvider):
         **kwargs,
     ) -> AsyncGenerator[str, None]:
         if not self.api_key:
-            yield (
-                "Boss, Gemini cloud is offline — no GEMINI_API_KEY configured in your .env file."
-            )
-            return
+            raise ProviderUnavailable("GEMINI_API_KEY is not configured")
 
         # Separate system instructions from conversation turns
         system_parts = [
@@ -99,15 +100,20 @@ class GeminiCloudProvider(BaseLLMProvider):
 
         async with httpx.AsyncClient(timeout=timeout) as client:
             for model_id in self._resolve_candidates():
+                yielded_any = False
                 url = (
                     f"https://generativelanguage.googleapis.com/v1beta/models/"
-                    f"{model_id}:streamGenerateContent?key={self.api_key}&alt=sse"
+                    f"{model_id}:streamGenerateContent?alt=sse"
                 )
                 try:
-                    async with client.stream("POST", url, json=payload) as response:
+                    async with client.stream(
+                        "POST", url, json=payload, headers={"x-goog-api-key": self.api_key}
+                    ) as response:
                         if response.status_code in (400, 404, 429, 503):
                             err_data = await response.aread()
                             last_error = err_data.decode("utf-8", errors="replace")
+                            if response.status_code == 404:
+                                _DEAD_MODELS.add(model_id)
                             logger.warning(
                                 f"Gemini model '{model_id}' returned {response.status_code}, trying fallback..."
                             )
@@ -141,18 +147,20 @@ class GeminiCloudProvider(BaseLLMProvider):
                             return
 
                 except httpx.TimeoutException:
+                    if yielded_any:
+                        return
                     logger.warning(f"Gemini model '{model_id}' timed out, trying fallback...")
                     continue
                 except Exception as e:
+                    if yielded_any:
+                        logger.warning(f"Gemini stream interrupted after partial output: {e}")
+                        return
                     logger.error(f"Error communicating with Gemini ({model_id}): {e}")
                     last_error = str(e)
                     continue
 
-        logger.error(f"All Gemini model candidates failed: {last_error}")
-        yield (
-            "Boss, I couldn't reach Google Gemini right now. "
-            "Please verify your GEMINI_API_KEY or switch to Groq / Ollama."
-        )
+        logger.error(f"All Gemini model candidates failed: {last_error[:300]}")
+        raise ProviderUnavailable("Gemini cloud could not be reached")
 
     async def generate(
         self,

@@ -1,0 +1,11 @@
+{
+  "enabled": true,
+  "phrases": [
+    "hey edith",
+    "hi edith",
+    "hey bulbasaur",
+    "hi bulbasaur"
+  ],
+  "sensitivity": 0.6,
+  "allow_name_only": true
+}

@@ -34,8 +34,8 @@ class ServerConfig(BaseModel):
 
 
 class LocalModelConfig(BaseModel):
-    routing_model: str = "qwen2.5:3b"
-    complex_model: str = "qwen2.5:7b"
+    routing_model: str = "edith:latest"
+    complex_model: str = "qwen2.5:3b"
     ollama_base_url: str = "http://127.0.0.1:11434"
     context_window: int = 4096
     temperature: float = 0.7
@@ -50,6 +50,7 @@ class CloudModelConfig(BaseModel):
 
 class ModelsConfig(BaseModel):
     primary_provider: str = "ollama"
+    routing_mode: str = "auto"
     local: LocalModelConfig = Field(default_factory=LocalModelConfig)
     cloud: CloudModelConfig = Field(default_factory=CloudModelConfig)
 

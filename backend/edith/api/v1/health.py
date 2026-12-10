@@ -7,6 +7,7 @@ from typing import Dict, Any
 from fastapi import APIRouter
 from edith.config import settings
 from edith.providers.hardware import HardwareProfiler
+from edith.providers.manager import model_manager, internet_available
 
 router = APIRouter(prefix="/health", tags=["Health"])
 
@@ -15,6 +16,11 @@ router = APIRouter(prefix="/health", tags=["Health"])
 async def health_check() -> Dict[str, Any]:
     """Basic health check probe for Tauri sidecar and frontend."""
     hardware = HardwareProfiler.detect_capabilities()
+    local_model = await model_manager.resolve_local_model()
+    if model_manager._manual_override:
+        active = model_manager.active_model_name
+    else:
+        active = local_model or model_manager.active_model_name
     return {
         "status": "healthy",
         "name": settings.name,
@@ -23,8 +29,12 @@ async def health_check() -> Dict[str, Any]:
         "hardware": hardware,
         "models": {
             "primary_provider": settings.models.primary_provider,
-            "routing_model": settings.models.local.routing_model,
+            "active_model": active,
+            "routing_model": local_model or settings.models.local.routing_model,
             "complex_model": settings.models.local.complex_model,
+            "routing_mode": model_manager.routing_mode,
+            "local_engine": local_model is not None,
+            "internet": await internet_available(),
         },
     }
 

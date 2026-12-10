@@ -42,6 +42,11 @@ class PathJailSecurity:
         user_profile = Path(os.environ.get("USERPROFILE", "C:\\Users")).resolve()
         allowed.append(user_profile)
 
+        # EDITH's own project folder is always a valid workspace (git status, logs, docs).
+        app_root = Path(__file__).resolve().parents[3]
+        if app_root not in allowed:
+            allowed.append(app_root)
+
         for root_str in settings.security.allowed_roots:
             expanded = os.path.expandvars(root_str)
             p = Path(expanded).resolve()

@@ -11,7 +11,7 @@ from typing import AsyncGenerator, List, Dict, Any, Optional
 import httpx
 from loguru import logger
 
-from edith.providers.base import BaseLLMProvider
+from edith.providers.base import BaseLLMProvider, ProviderUnavailable
 
 
 GROQ_API_BASE = "https://api.groq.com/openai/v1"
@@ -106,11 +106,7 @@ class GroqProvider(BaseLLMProvider):
         **kwargs,
     ) -> AsyncGenerator[str, None]:
         if not self.api_key:
-            yield (
-                "Boss, Groq cloud is offline — no API key configured. "
-                "Add GROQ_API_KEY to your .env file."
-            )
-            return
+            raise ProviderUnavailable("GROQ_API_KEY is not configured")
 
         headers = {
             "Authorization": f"Bearer {self.api_key}",
@@ -129,7 +125,8 @@ class GroqProvider(BaseLLMProvider):
                         candidates.append(m)
 
             last_error_text = ""
-            for candidate in candidates:
+            emitted = False
+            for candidate in candidates[:4]:
                 payload: Dict[str, Any] = {
                     "model": candidate,
                     "messages": messages,
@@ -138,6 +135,9 @@ class GroqProvider(BaseLLMProvider):
                 }
                 if max_tokens:
                     payload["max_tokens"] = max_tokens
+                if candidate.startswith("openai/gpt-oss"):
+                    # Keep hidden reasoning short so the visible answer starts quickly.
+                    payload["reasoning_effort"] = "low"
 
                 try:
                     async with client.stream(
@@ -156,13 +156,11 @@ class GroqProvider(BaseLLMProvider):
 
                         if response.status_code != 200:
                             err_data = await response.aread()
-                            err_text = err_data.decode("utf-8", errors="replace")
-                            logger.error(f"Groq API error ({response.status_code}): {err_text}")
-                            yield (
-                                "Boss, Groq returned an unexpected status. "
-                                "Desktop controls and local commands are still online."
-                            )
-                            return
+                            last_error_text = err_data.decode("utf-8", errors="replace")
+                            logger.error(f"Groq API error ({response.status_code}): {last_error_text[:300]}")
+                            if response.status_code in (401, 403):
+                                break  # bad key: no other Groq model will work either
+                            continue
 
                         async for line in response.aiter_lines():
                             if line.startswith("data: "):
@@ -174,23 +172,29 @@ class GroqProvider(BaseLLMProvider):
                                     delta = data["choices"][0].get("delta", {})
                                     content = delta.get("content", "")
                                     if content:
+                                        emitted = True
                                         yield content
-                                except (json.JSONDecodeError, KeyError):
+                                except (json.JSONDecodeError, KeyError, IndexError):
                                     continue
-                        return
+                        if emitted:
+                            return
+                        continue
 
                 except httpx.TimeoutException:
+                    if emitted:
+                        return
                     logger.error(f"Groq API connection timed out on model {candidate}.")
                     continue
                 except Exception as e:
+                    if emitted:
+                        logger.warning(f"Groq stream interrupted after partial output: {e}")
+                        return
                     logger.error(f"Groq provider error: {e}")
+                    last_error_text = str(e)
                     continue
 
-            logger.error(f"All Groq model candidates failed: {last_error_text}")
-            yield (
-                "Boss, none of the Groq cloud models could be reached right now. "
-                "Please check your GROQ_API_KEY or switch to Gemini Pro / Ollama."
-            )
+            logger.error(f"All Groq model candidates failed: {last_error_text[:300]}")
+            raise ProviderUnavailable("Groq cloud could not be reached")
 
     async def generate(
         self,

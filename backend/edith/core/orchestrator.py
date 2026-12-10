@@ -5,6 +5,7 @@ Resolves tool intents, enforces security tiers, coordinates dual-channel authori
 
 from __future__ import annotations
 import json
+import os
 import uuid
 import time
 import re
@@ -52,6 +53,11 @@ class NativeOrchestrator:
                     "prompt": saved_prompt,
                     "workspace_path": resolved_dest,
                 }
+
+        # 0.5 Everyday automation (routines, volume, media, lock, screenshot, websites, clipboard, PC status)
+        quick = self._detect_quick_automation(user_prompt.strip(), prompt)
+        if quick:
+            return quick
 
         # 1. Launch application intent
         launch_match = re.match(r"^(?:open|launch|start|run)\s+(?:the\s+)?([a-zA-Z0-9_\-\s]+?)(?:\s+app|\s+application)?$", prompt)
@@ -231,6 +237,101 @@ class NativeOrchestrator:
 
         return None
 
+    # Well-known sites that people say by name ("open youtube") rather than by address.
+    KNOWN_SITES = {
+        "youtube": "youtube.com", "gmail": "mail.google.com", "google": "google.com",
+        "github": "github.com", "chatgpt": "chatgpt.com", "claude": "claude.ai",
+        "whatsapp web": "web.whatsapp.com", "linkedin": "linkedin.com", "reddit": "reddit.com",
+        "stackoverflow": "stackoverflow.com", "stack overflow": "stackoverflow.com",
+        "netflix": "netflix.com", "amazon": "amazon.in", "twitter": "x.com", "x": "x.com",
+        "instagram": "instagram.com", "google drive": "drive.google.com", "drive": "drive.google.com",
+        "google calendar": "calendar.google.com", "maps": "maps.google.com", "google maps": "maps.google.com",
+        "spotify web": "open.spotify.com", "notion": "notion.so", "figma": "figma.com",
+    }
+
+    def _detect_quick_automation(self, raw: str, prompt: str) -> Optional[Tuple[str, Dict[str, Any]]]:
+        """Fast, deterministic parser for everyday PC automation phrases."""
+        p = prompt.strip().rstrip(".!?")
+
+        # Routines ------------------------------------------------------------
+        if re.match(r"^(?:list|show)\s+(?:my\s+)?routines$|^(?:my\s+)?routines$|^what routines", p):
+            return "run_routine", {"action": "list"}
+        m = re.match(r"^(?:run|start|activate|begin|launch|do|enable)\s+(?:the\s+|my\s+)?(?:routine\s+)?(.+?)(?:\s+routine)?$", p)
+        name = m.group(1).strip() if m else p
+        try:
+            from edith.automation.routines import routine_manager
+            hit = routine_manager.find(name) if (m or p.endswith(" mode")) else None
+            if hit and (m or hit["name"].lower() == p):
+                return "run_routine", {"action": "run", "name": hit["name"]}
+        except Exception:
+            pass
+
+        # Volume ----------------------------------------------------------------
+        m = re.match(r"^(?:set\s+)?(?:the\s+)?(?:volume|sound)\s+(?:to\s+|at\s+)?(\d{1,3})\s*%?$", p) or \
+            re.match(r"^(?:set|change|put)\s+(?:the\s+)?(?:volume|sound)\s+(?:to|at)\s+(\d{1,3})\s*%?(?:\s+percent)?$", p)
+        if m:
+            return "system_control", {"action": "volume_set", "level": int(m.group(1))}
+        if re.match(r"^(?:turn\s+)?(?:the\s+)?(?:volume|sound)\s+up$|^(?:increase|raise)\s+(?:the\s+)?volume$|^louder$", p):
+            return "system_control", {"action": "volume_up", "level": 10}
+        if re.match(r"^(?:turn\s+)?(?:the\s+)?(?:volume|sound)\s+down$|^(?:decrease|lower|reduce)\s+(?:the\s+)?volume$|^(?:quieter|softer)$", p):
+            return "system_control", {"action": "volume_down", "level": 10}
+        if re.match(r"^(?:mute|silence)(?:\s+(?:the\s+)?(?:pc|computer|sound|audio|volume))?$", p):
+            return "system_control", {"action": "volume_mute"}
+        if re.match(r"^unmute(?:\s+(?:the\s+)?(?:pc|computer|sound|audio|volume))?$", p):
+            return "system_control", {"action": "volume_unmute"}
+        if re.match(r"^(?:what'?s|what is|check)\s+(?:the\s+)?(?:current\s+)?volume", p):
+            return "system_control", {"action": "volume_get"}
+
+        # Media -----------------------------------------------------------------
+        if re.match(r"^(?:pause|stop|resume|play)\s+(?:the\s+)?(?:music|song|media|video|playback)$|^play\s*/\s*pause$", p):
+            return "media_volume_control", {"action": "play_pause"}
+        if re.match(r"^(?:next|skip)(?:\s+(?:the\s+)?(?:song|track))?$|^(?:next|skip)\s+(?:song|track)$", p):
+            return "media_volume_control", {"action": "next_track"}
+        if re.match(r"^(?:previous|prev|last)\s+(?:song|track)$", p):
+            return "media_volume_control", {"action": "prev_track"}
+
+        # Lock / screenshot -----------------------------------------------------
+        if re.match(r"^lock(?:\s+(?:my|the))?(?:\s+(?:pc|computer|screen|laptop|workstation))?$", p):
+            return "system_control", {"action": "lock"}
+        if re.match(r"^(?:take\s+(?:a\s+)?)?(?:screenshot|screen\s*shot|screen capture)(?:\s+(?:of\s+)?(?:my\s+)?screen)?$", p):
+            return "system_control", {"action": "screenshot"}
+
+        # Websites & browser search -------------------------------------------------
+        m = re.match(r"^(?:open|go to|visit|browse to|launch)\s+(?:the\s+)?(?:website\s+|site\s+|url\s+)?(https?://\S+|[a-z0-9][a-z0-9\-]*(?:\.[a-z0-9\-]+)+(?:/\S*)?)$", p)
+        if m:
+            return "system_control", {"action": "open_url", "url": m.group(1)}
+        m = re.match(r"^(?:open|go to|visit)\s+(?:the\s+)?(.+?)(?:\s+website|\s+site)?$", p)
+        if m and m.group(1).strip() in self.KNOWN_SITES:
+            return "system_control", {"action": "open_url", "url": self.KNOWN_SITES[m.group(1).strip()]}
+        m = re.match(r"^(?:google|search google for|search on google for|look up on google)\s+(.+)$", p)
+        if m:
+            return "system_control", {"action": "web_search", "query": m.group(1).strip()}
+
+        # Clipboard ---------------------------------------------------------------
+        if re.match(r"^(?:what'?s|what is|read|show)\s+(?:in\s+|on\s+)?(?:my\s+)?clipboard$", p):
+            return "system_control", {"action": "clipboard_get"}
+        m = re.match(r"^copy\s+(.+?)\s+to\s+(?:my\s+|the\s+)?clipboard$", raw.strip(), re.I)
+        if m:
+            return "system_control", {"action": "clipboard_set", "text": m.group(1).strip().strip('"\'')}
+
+        # Live PC status ------------------------------------------------------------
+        if re.search(
+            r"\b(?:pc|system|computer|laptop)\s+(?:status|health)\b|how(?:'s| is)\s+my\s+(?:pc|computer|laptop)|"
+            r"how much (?:ram|memory|cpu|disk)|\b(?:ram|memory|cpu)\s+usage\b|battery (?:level|status|percent)|"
+            r"\bmy battery\b|what'?s using (?:my )?(?:ram|memory)",
+            p,
+        ):
+            return "system_control", {"action": "status"}
+
+        # Weather -------------------------------------------------------------------
+        m = re.match(r"^(?:what'?s\s+the\s+|how'?s\s+the\s+)?weather(?:\s+like)?(?:\s+(?:in|at|for)\s+([a-z .\-]+?))?(?:\s+today|\s+now)?$", p)
+        if m:
+            city = (m.group(1) or os.environ.get("EDITH_HOME_CITY", "")).strip()
+            if city:
+                return "get_live_weather", {"city": city.title()}
+
+        return None
+
     async def execute_or_request_authorization(
         self,
         tool_name: str,
@@ -251,7 +352,11 @@ class NativeOrchestrator:
 
         # Tier 1 & 2: Read-Only and Low-Risk Reversible -> Auto-execute
         if risk_tier in [ActionRiskTier.READ_ONLY, ActionRiskTier.LOW_RISK_REVERSIBLE]:
-            exec_res = await tool.execute(**parameters)
+            try:
+                exec_res = await tool.execute(**parameters)
+            except Exception as e:
+                logger.error(f"Tool '{tool_name}' crashed: {e}")
+                exec_res = ToolExecutionResult(success=False, message=f"that didn't work ({e})")
             status_str = "success" if exec_res.success else "failed"
 
             # Record audit log
@@ -264,11 +369,12 @@ class NativeOrchestrator:
             )
 
             return {
-                "status": "completed",
+                "status": "completed" if exec_res.success else "failed",
                 "result": exec_res.model_dump(),
                 "risk_tier": risk_tier.value,
                 "verified": exec_res.verified,
                 "summary": exec_res.message,
+                "message": exec_res.message,
             }
 
         # Tier 3: Sensitive (Requires Spoken Confirmation)
@@ -445,12 +551,41 @@ class NativeOrchestrator:
             )
             self.pending_mcp_action = None
 
-        # Skip pure greetings / trivial chitchat
-        if low in ("hi", "hello", "hey", "thanks", "thank you", "ok", "okay", "bye", "good morning", "good night"):
+        # Skip pure greetings / trivial chitchat and non-tool conversational prompts
+        conversational_only = (
+            "hi", "hello", "hey", "thanks", "thank you", "ok", "okay",
+            "bye", "good morning", "good afternoon", "good evening", "good night",
+            "how are you", "who are you", "what can you do", "help me with",
+        )
+        if low in conversational_only or (
+            any(p in low for p in ("how are you", "what can you help", "who are you", "tell me a joke"))
+            and len(low.split()) <= 16
+        ):
             return {"action": "none"}
 
         catalog = mcp_manager.get_connected_tools_catalog()
         if not catalog:
+            return {"action": "none"}
+
+        # Fast keyword pre-filter: only invoke the MCP router LLM when the prompt
+        # plausibly relates to an external tool/MCP capability (avoids slow blocking LLM call on normal chat).
+        mcp_trigger_keywords = (
+            "search", "web", "google", "duckduckgo", "look up", "lookup", "find online",
+            "news", "latest", "weather", "docs", "documentation", "library", "api",
+            "github", "repo", "repository", "issue", "pull request", "commit",
+            "email", "gmail", "mail", "send", "inbox", "calendar", "meeting", "event",
+            "sqlite", "database", "sql", "table", "query", "row",
+            "remember", "memory", "knowledge", "save note", "recall",
+            "mcp", "tool", "think step", "analyze deeply",
+        )
+        tool_name_tokens = {
+            part
+            for srv in catalog
+            for t in srv.get("tools", [])
+            for part in (srv.get("server_id", "").lower(), t.get("name", "").lower().replace("_", " "))
+            if len(part) >= 4
+        }
+        if not any(kw in low for kw in mcp_trigger_keywords) and not any(tok in low for tok in tool_name_tokens):
             return {"action": "none"}
 
         valid_tools = {
@@ -512,6 +647,13 @@ class NativeOrchestrator:
             if (sid, tname) not in valid_tools:
                 return {"action": "none"}
 
+            # Small router models sometimes return a search call with no arguments
+            # (the DuckDuckGo server then rejects it with "Invalid arguments").
+            if "search" in tname.lower() and not any(
+                str(args.get(k) or "").strip() for k in ("query", "q", "search", "keywords")
+            ):
+                args = {**args, "query": user_prompt.strip()}
+
             if self._is_mutating_mcp_tool(tname):
                 self.pending_mcp_action = {
                     "original_prompt": effective_prompt,
@@ -524,7 +666,7 @@ class NativeOrchestrator:
                 return {
                     "action": "ask",
                     "question": (
-                        f"Sir, I'm ready to run **{tname}** on `{sid}` with:\n"
+                        f"Boss, I'm ready to run **{tname}** on `{sid}` with:\n"
                         f"`{args_preview}`\n\nShould I proceed? (yes / cancel)"
                     ),
                 }

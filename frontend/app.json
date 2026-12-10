@@ -1,0 +1,16 @@
+{
+  "name": "EDITH",
+  "displayName": "EDITH",
+  "expo": {
+    "name": "EDITH",
+    "slug": "edith",
+    "version": "1.0.0",
+    "orientation": "default",
+    "scheme": "edith",
+    "userInterfaceStyle": "dark",
+    "web": {
+      "bundler": "metro",
+      "output": "single"
+    }
+  }
+}

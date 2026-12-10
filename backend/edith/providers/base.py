@@ -8,6 +8,13 @@ from abc import ABC, abstractmethod
 from typing import AsyncGenerator, List, Dict, Any, Optional
 
 
+class ProviderUnavailable(Exception):
+    """Raised by a provider when it cannot answer, so the router can fall back to the next one.
+
+    Providers must raise this instead of yielding error text as if it were a reply.
+    """
+
+
 class BaseLLMProvider(ABC):
     """Abstract interface that all LLM runtime adapters must satisfy."""
 

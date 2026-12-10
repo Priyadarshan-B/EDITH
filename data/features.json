@@ -1,0 +1,82 @@
+{
+  "life_tracker": {
+    "enabled": true,
+    "label": "Money, habits, journal & goals from chat",
+    "currency": "₹"
+  },
+  "notifications": {
+    "enabled": true,
+    "label": "Desktop toasts + phone alerts"
+  },
+  "screen_ocr": {
+    "enabled": true,
+    "label": "Read text from the PC screen",
+    "send_to_phone": true
+  },
+  "sentry": {
+    "enabled": true,
+    "label": "Laptop sentry (camera motion alerts)",
+    "camera_index": 0,
+    "sensitivity": 0.6,
+    "cooldown_seconds": 30,
+    "save_snapshots": true,
+    "keep_snapshots_days": 3,
+    "send_snapshot_to_phone": false
+  },
+  "clipboard": {
+    "enabled": false,
+    "label": "Smart clipboard history (watches what you copy)",
+    "skip_secrets": true,
+    "max_items": 200
+  },
+  "focus_tracking": {
+    "enabled": false,
+    "label": "App usage & focus analytics (active window titles stay local)",
+    "productive_apps": [
+      "code",
+      "pycharm",
+      "idea",
+      "studio",
+      "terminal",
+      "powershell",
+      "cmd",
+      "notion",
+      "obsidian",
+      "word",
+      "excel",
+      "acrobat"
+    ],
+    "distracting_apps": [
+      "youtube",
+      "instagram",
+      "netflix",
+      "twitter",
+      "x.com",
+      "reddit",
+      "facebook",
+      "whatsapp",
+      "discord",
+      "steam",
+      "game"
+    ]
+  },
+  "voice_summary": {
+    "enabled": true,
+    "label": "Speak short summaries (say 'explain more' for detail)",
+    "max_spoken_words": 45
+  },
+  "status_cues": {
+    "enabled": true,
+    "label": "Show 'On it!', 'Searching…' while working"
+  },
+  "lan_token": {
+    "enabled": false,
+    "label": "Require a pairing token for devices on Wi-Fi",
+    "token": ""
+  },
+  "backups": {
+    "enabled": true,
+    "label": "Daily database backup (keeps 7)",
+    "keep": 7
+  }
+}

@@ -1,0 +1,9 @@
+# Fix Android Metro Bundler & Background Services Exit in Launcher
+
+- **When**: 2026-12-11 — After building the Android debug APK (`app-debug.apk`), launching the app via `.\run_edith.ps1 -Android` failed on the phone with `"Unable to load script. Make sure you're either running Metro (run 'npx react-native start') or that your bundle 'index.android.bundle' is packaged correctly for release."`
+- **Why**: `.\run_edith.ps1 -Android` (and `-Windows`) ran `npx react-native run-android` directly and exited as soon as the app launched on the device. Exiting triggered the `finally` block, shutting down the Python backend and Voice Worker and leaving no Metro bundler running on port `8081` for the debug build to load `index.android.bundle`.
+- **How it happened**: In `run_edith.ps1`, only the default Metro-only branch stayed alive in the foreground (`npx react-native start`), while the `-Android` and `-Windows` branches returned immediately after `npx react-native run-android` / `run-windows` finished, and did not wait for Metro to listen before deploying. Also, older PowerShell windows lacked newly configured `JAVA_HOME` / `ANDROID_HOME` / `OLLAMA_MODELS` environment variables.
+- **Solution**:
+  1. Updated `run_edith.ps1` to load User-scoped `JAVA_HOME`, `ANDROID_HOME`, `ANDROID_SDK_ROOT`, `GRADLE_USER_HOME`, `OLLAMA_MODELS`, and toolchain `PATH` entries if missing in the current process.
+  2. Updated the `-Android` and `-Windows` branches in `run_edith.ps1` to start Metro (`npx react-native start --port 8081 --host 0.0.0.0`), wait until port `8081` is accepting connections, deploy with `--no-packager` (and `--active-arch-only` for Android), and keep Metro, Backend, and Voice Worker running until `Ctrl+C`, cleaning up all processes and ports (`18425` and `8081`) in `finally`.
+  3. **Files changed**: `run_edith.ps1`, `docs/changes/2026-12-11_fix-android-metro-launcher.md`.

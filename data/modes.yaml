@@ -1,0 +1,48 @@
+# EDITH one-tap modes. Edit freely; the app reloads this file.
+# Actions: open_app, open_url, open_folder, volume, mute, unmute, media, focus, focus_stop, sentry_start, sentry_stop, lock, screenshot, screen_ocr, notify, wait, command, routine
+modes:
+- id: coding
+  name: Coding
+  icon: code
+  description: VS Code with the project, volume 25%, 25-minute focus timer.
+  trigger_phrases:
+  - coding mode
+  - start coding
+  - let's code
+  steps:
+  - action: open_app
+    app: vscode
+    path: E:\Projects_Personal\EDITH
+  - action: volume
+    level: 25
+  - action: focus
+    minutes: 25
+    label: Coding
+- id: away
+  name: Away
+  icon: shield
+  description: Mute, start camera monitoring, then lock the PC.
+  trigger_phrases:
+  - away mode
+  - i'm leaving
+  - guard my laptop
+  steps:
+  - action: mute
+  - action: sentry_start
+  - action: notify
+    title: Away mode on
+    body: Audio muted, sentry watching, PC locked.
+  - action: lock
+- id: back
+  name: I'm back
+  icon: home
+  description: Stop camera monitoring and unmute.
+  trigger_phrases:
+  - i'm back
+  - back mode
+  - stop away mode
+  steps:
+  - action: sentry_stop
+  - action: unmute
+  - action: command
+    text: show my reminders

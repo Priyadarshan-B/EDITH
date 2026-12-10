@@ -31,6 +31,8 @@ from edith.tools.vision import ScreenVisionTool
 from edith.tools.calendar import CreateCalendarEventTool, GetDailyBriefingTool
 from edith.tools.media import MediaVolumeControlTool
 from edith.tools.news import LiveNewsTool
+from edith.tools.system_control import SystemControlTool
+from edith.tools.routines_tool import RunRoutineTool
 
 
 class ToolRegistry:
@@ -67,6 +69,8 @@ class ToolRegistry:
             GetDailyBriefingTool(),
             MediaVolumeControlTool(),
             LiveNewsTool(),
+            SystemControlTool(),
+            RunRoutineTool(),
         ]
         for t in tools:
             self.register_tool(t)

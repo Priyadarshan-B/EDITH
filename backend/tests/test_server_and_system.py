@@ -39,7 +39,8 @@ def test_health_endpoint(client):
     assert data["name"] == "EDITH"
     assert "hardware" in data
     assert "models" in data
-    assert data["models"]["routing_model"] == "qwen2.5:3b"
+    assert data["models"]["routing_model"] == "edith:latest"
+    assert data["models"]["complex_model"] == "qwen2.5:3b"
 
 
 def test_system_telemetry_endpoint(client):
@@ -86,4 +87,105 @@ def test_auth_token_middleware():
             assert valid_res.status_code == 200
     finally:
         os.environ.pop("EDITH_AUTH_TOKEN", None)
+
+
+def test_voice_packs_and_summarize(client):
+    """Verify default Natasha voice pack, settings update/persistence, and spoken summary."""
+    packs_res = client.get("/api/v1/voice/packs")
+    assert packs_res.status_code == 200
+    packs_data = packs_res.json()
+    assert packs_data["active_voice"] == "en-AU-NatashaNeural"
+
+    # Change voice, verify persistence, and restore default
+    try:
+        upd_res = client.post(
+            "/api/v1/voice/settings",
+            json={"active_voice": "en-US-JennyNeural", "rate": 1.1},
+        )
+        assert upd_res.status_code == 200
+        assert upd_res.json()["active_voice"] == "en-US-JennyNeural"
+        assert upd_res.json()["rate"] == 1.1
+    finally:
+        client.post(
+            "/api/v1/voice/settings",
+            json={"active_voice": "en-AU-NatashaNeural", "rate": 1.0},
+        )
+
+    sum_res = client.post(
+        "/api/v1/voice/summarize",
+        json={"text": "Here is the result:\n```python\nprint('hi')\n```\nEverything worked cleanly."},
+    )
+    assert sum_res.status_code == 200
+    assert len(sum_res.json()["spoken_text"]) > 0
+
+
+def test_system_logs_table_in_db(client):
+    """Verify system_logs table exists in SQLite and records API/system logs."""
+    db_info = client.get("/api/v1/database/info")
+    assert db_info.status_code == 200
+    table_names = [t["name"] for t in db_info.json()["tables"]]
+    assert "system_logs" in table_names
+
+
+def test_dashboard_overview_and_trace_endpoints(client):
+    """Verify aggregated dashboard overview and reasoning trace endpoints."""
+    for range_val in ("today", "7d", "30d"):
+        res = client.get(f"/api/v1/dashboard/overview?range={range_val}")
+        assert res.status_code == 200
+        body = res.json()
+        assert body["range"] == range_val
+        assert "active_core" in body
+        assert "subsystems" in body
+        assert "usage" in body and len(body["usage"]["series"]) > 0
+        assert "agent_health" in body
+        assert "memory_snapshot" in body
+
+    trace_res = client.get("/api/v1/dashboard/trace?limit=10")
+    assert trace_res.status_code == 200
+    assert isinstance(trace_res.json(), list)
+
+
+def test_stt_edith_transcript_normalization():
+    """Verify phonetic misrecognitions of EDITH normalize cleanly."""
+    from voice_worker.stt import normalize_edith_transcript
+
+    assert normalize_edith_transcript("hey idiot run diagnostics") == "hey EDITH run diagnostics"
+    assert normalize_edith_transcript("Hi edit open tasks") == "Hi EDITH open tasks"
+    assert normalize_edith_transcript("edith status") == "EDITH status"
+
+
+def test_voice_transcribe_endpoint_import_and_wav_handling(client):
+    """Verify /api/v1/voice/transcribe imports voice_worker cleanly and handles WAV audio."""
+    import io
+    import wave
+
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(16000)
+        wf.writeframes(b"\x00\x00" * 1600)
+
+    res = client.post(
+        "/api/v1/voice/transcribe",
+        files={"file": ("voice.wav", buf.getvalue(), "audio/wav")},
+    )
+    assert res.status_code == 200
+    assert "text" in res.json()
+
+
+def test_virtual_mouse_move_delta_and_status(client):
+    """Verify VirtualMouseController handles toggle, config, and move_delta cleanly."""
+    toggle_res = client.post("/api/v1/vision/mouse/toggle", json={"enabled": True, "sensitivity": 1.25})
+    assert toggle_res.status_code == 200
+    assert toggle_res.json()["enabled"] is True
+
+    ev_res = client.post("/api/v1/vision/mouse/event", json={"action": "move_delta", "dx": 0, "dy": 0, "gesture": "trackpad"})
+    assert ev_res.status_code == 200
+
+    off_res = client.post("/api/v1/vision/mouse/toggle", json={"enabled": False})
+    assert off_res.status_code == 200
+    assert off_res.json()["enabled"] is False
+
+
 

@@ -305,7 +305,9 @@ async def get_daily_briefing(
 
     # Formulate natural spoken summary with time-of-day Boss greeting and scheduled plan titles
     local_hour = datetime.now().hour
-    if local_hour < 12:
+    if local_hour < 5:
+        greeting = "Burning the midnight oil"
+    elif local_hour < 12:
         greeting = "Good morning"
     elif local_hour < 17:
         greeting = "Good afternoon"

@@ -5,6 +5,7 @@ Uses high-performance async HTTP with graceful fallbacks.
 """
 
 from __future__ import annotations
+import html
 import urllib.parse
 import urllib.request
 import json
@@ -13,6 +14,63 @@ from typing import Dict, Any, Type, Optional
 from pydantic import BaseModel, Field
 from edith.tools.base import BaseTool, ToolExecutionResult
 from edith.security.permissions import ActionRiskTier
+
+
+_BROWSER_UA = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/131.0 Safari/537.36"
+}
+_NEWS_WORDS = ("news", "latest", "today", "this week", "headline", "update", "announce", "released", "launch")
+
+
+def _rss_items(url: str, limit: int, label: str) -> list[dict]:
+    """Read a public RSS search feed (no API key). Returns [] on any problem."""
+    import re
+    import xml.etree.ElementTree as ET
+
+    try:
+        req = urllib.request.Request(url, headers=_BROWSER_UA)
+        with urllib.request.urlopen(req, timeout=7) as resp:
+            raw = resp.read()
+        if not raw.strip():
+            return []
+        out = []
+        for item in ET.fromstring(raw).findall(".//item")[:limit]:
+            title = html.unescape(item.findtext("title") or "").strip()
+            desc = html.unescape(re.sub(r"<[^>]+>", " ", item.findtext("description") or ""))
+            desc = re.sub(r"\s+", " ", desc).strip()
+            date = (item.findtext("pubDate") or "").strip()
+            if not title:
+                continue
+            snippet = desc if desc and desc != title else title
+            if date:
+                snippet = f"{snippet} ({date[:16]})"
+            out.append({"title": title, "snippet": snippet[:400], "url": item.findtext("link") or "", "source": label})
+        return out
+    except Exception:
+        return []
+
+
+def _rss_lookup(query: str, limit: int) -> list[dict]:
+    """Bing RSS for general queries, Google News RSS for news-like ones (or when Bing is empty)."""
+    q = urllib.parse.quote_plus(query)
+    newsy = any(w in query.lower() for w in _NEWS_WORDS)
+    bing = lambda n: _rss_items(f"https://www.bing.com/search?format=rss&q={q}", n, "bing")
+    gnews = lambda n: _rss_items(f"https://news.google.com/rss/search?hl=en&q={q}", n, "google-news")
+    first, second = (gnews, bing) if newsy else (bing, gnews)
+    results = first(limit)
+    if len(results) < limit:
+        results += second(limit - len(results))
+    return results[:limit]
+
+
+async def resilient_web_search(query: str, max_results: int = 6) -> str:
+    """Plain-text search results for prompts; used when an MCP search server fails."""
+    res = await WebSearchTool().execute(query=query, max_results=max_results)
+    items = (res.data or {}).get("results") or []
+    if not items:
+        return ""
+    return "\n".join(f"- {r.get('title')}: {r.get('snippet')} <{r.get('url')}>" for r in items)
 
 
 class WebSearchInput(BaseModel):
@@ -94,6 +152,10 @@ class WebSearchTool(BaseTool):
                                 })
                 except Exception:
                     pass
+
+            # Backup sources when DuckDuckGo blocks us ("anomaly"/rate limit) or returns nothing.
+            if len(results) < limit:
+                results.extend(_rss_lookup(search_query, limit - len(results)))
 
             return results
 

@@ -1,7 +1,7 @@
 {
   "enabled": true,
-  "total_pairs": 32,
-  "last_trained_at": "2026-11-14 01:37 PM",
+  "total_pairs": 50,
+  "last_trained_at": "2026-12-11 02:40 AM",
   "is_training": false,
-  "updated_at": "2026-12-04T13:46:12.196376"
+  "updated_at": "2026-12-10T22:16:40.333001"
 }

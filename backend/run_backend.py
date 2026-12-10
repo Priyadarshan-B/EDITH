@@ -7,10 +7,12 @@ import os
 import sys
 from pathlib import Path
 
-# Add backend directory to Python path
+# Add project root and backend directory to Python path
 backend_dir = Path(__file__).resolve().parent
-if str(backend_dir) not in sys.path:
-    sys.path.insert(0, str(backend_dir))
+project_root = backend_dir.parent
+for _p in (str(project_root), str(backend_dir)):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
 
 import uvicorn
 from edith.config import settings
@@ -22,6 +24,13 @@ def main():
     # Enable auto-reload by default during development
     reload = os.environ.get("EDITH_RELOAD", "true").lower() in ("true", "1", "yes")
 
+    import logging
+    # Silence noisy 2-second WebSocket frame & SQLAlchemy debug logs in terminal
+    logging.getLogger("websockets").setLevel(logging.WARNING)
+    logging.getLogger("websockets.server").setLevel(logging.WARNING)
+    logging.getLogger("websockets.protocol").setLevel(logging.WARNING)
+    logging.getLogger("sqlalchemy.engine").setLevel(logging.WARNING)
+
     print(f"Starting EDITH API Server at http://{host}:{port} (Auto-reload: {'ON' if reload else 'OFF'})")
     uvicorn.run(
         "edith.server:app",
@@ -29,7 +38,7 @@ def main():
         port=port,
         reload=reload,
         reload_dirs=[str(backend_dir)],
-        log_level="debug" if settings.debug else "info",
+        log_level="info",
     )
 
 

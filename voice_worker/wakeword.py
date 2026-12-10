@@ -17,13 +17,19 @@ class WakeWordDetector:
         model_name: str = "hey_edith",
         threshold: float = 0.75,
         models_dir: Optional[Path] = None,
+        allow_pretrained: bool = False,
     ):
         self.model_name = model_name
+        self.allow_pretrained = allow_pretrained
         self.threshold = threshold
         self.models_dir = models_dir or Path("models/audio/wakeword")
         self.oww_model = None
         self.is_active = True
         self._init_model()
+
+    @property
+    def has_model(self) -> bool:
+        return self.oww_model is not None
 
     def _init_model(self):
         """Initializes openWakeWord model if installed."""
@@ -36,6 +42,12 @@ class WakeWordDetector:
             if custom_path.exists():
                 self.oww_model = Model(wakeword_models=[str(custom_path)], inference_framework="onnx")
                 logger.info(f"Loaded custom wake word model: {custom_path}")
+            elif not self.allow_pretrained:
+                # The bundled models listen for other names ("hey jarvis", "alexa"), which
+                # would wake EDITH on the wrong words. EDITH's own names are spotted from
+                # short transcripts instead (see wake_phrases.py).
+                logger.info("No custom wake-word model; using Whisper phrase spotting for wake words.")
+                self.oww_model = None
             else:
                 # Use bundled openWakeWord pretrained models if available
                 try:

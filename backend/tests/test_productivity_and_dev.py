@@ -4,6 +4,7 @@ Unit & Integration Tests for EDITH Personal Productivity and Developer Assistanc
 
 from datetime import datetime, timedelta, timezone
 import pytest
+from pathlib import Path
 from httpx import AsyncClient, ASGITransport
 
 from edith.server import create_app
@@ -27,7 +28,8 @@ async def test_developer_git_status_tool():
 async def test_developer_directory_tree_tool():
     """Validates project directory tree generator tool."""
     tool = DirectoryTreeTool()
-    result = await tool.execute(root_dir="backend/edith/productivity", max_depth=2)
+    root = Path(__file__).resolve().parents[1] / "edith" / "productivity"
+    result = await tool.execute(root_dir=str(root), max_depth=2)
 
     assert result.success is True
     assert result.data["type"] == "directory"

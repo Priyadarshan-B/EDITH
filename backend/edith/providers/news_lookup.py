@@ -40,7 +40,9 @@ async def fetch_news_context(prompt: str, max_items: int = 6) -> str:
             prompt.lower(),
         )
         topic = " ".join(cleaned.split()).strip()
-        if len(topic) >= 3:
+        if topic in ("ai", "ml", "uk", "us", "eu", "f1", "ev", "vr", "ar"):
+            topic = {"ai": "artificial intelligence AI"}.get(topic, topic.upper())
+        if len(topic) >= 2:
             q = urllib.parse.quote_plus(topic)
             url = f"https://news.google.com/rss/search?q={q}&hl=en-US&gl=US&ceid=US:en"
         else:

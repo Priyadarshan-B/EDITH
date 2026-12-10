@@ -5,26 +5,26 @@ Communicates directly with the local Ollama daemon via async HTTP streaming.
 
 from __future__ import annotations
 import json
-import os
 from typing import AsyncGenerator, List, Dict, Any, Optional
 import httpx
 from loguru import logger
 
-from edith.providers.base import BaseLLMProvider
+from edith.providers.base import BaseLLMProvider, ProviderUnavailable
 from edith.config import settings
 
 
 class OllamaProvider(BaseLLMProvider):
-    """Integrates local Ollama models (Qwen 2.5, Llama 3.2, etc.)."""
+    """Integrates local Ollama models (Gemma 4, Qwen 2.5, Llama 3.2, etc.)."""
 
     def __init__(
         self,
-        model_name: str = "qwen2.5:3b",
+        model_name: Optional[str] = None,
         base_url: str = "http://127.0.0.1:11434",
         num_threads: int = 6,
         config: Optional[Dict[str, Any]] = None,
     ):
-        super().__init__(model_name, config)
+        resolved_model = model_name or settings.models.local.routing_model or "gemma4:e2b"
+        super().__init__(resolved_model, config)
         self.base_url = base_url.rstrip("/")
         self.num_threads = num_threads
 
@@ -57,72 +57,66 @@ class OllamaProvider(BaseLLMProvider):
         **kwargs,
     ) -> AsyncGenerator[str, None]:
         """Streams tokens from Ollama /api/chat."""
-        payload = {
+        low_model = self.model_name.lower()
+        is_thinking_model = any(
+            k in low_model for k in ("gemma4", "qwen3", "deepseek-r1", "qwq")
+        )
+
+        payload: Dict[str, Any] = {
             "model": self.model_name,
             "messages": messages,
             "stream": True,
+            "keep_alive": "15m",
             "options": {
                 "temperature": temperature,
                 "num_thread": self.num_threads,
+                "num_ctx": settings.models.local.context_window,
             },
         }
+        # Disable extended hidden thinking on reasoning models for snappy conversational chat
+        if is_thinking_model:
+            payload["think"] = False
         if max_tokens:
             payload["options"]["num_predict"] = max_tokens
 
+        emitted = False
         try:
-            async with httpx.AsyncClient(timeout=httpx.Timeout(120.0, connect=5.0)) as client:
+            async with httpx.AsyncClient(timeout=httpx.Timeout(120.0, connect=4.0)) as client:
                 async with client.stream(
                     "POST",
                     f"{self.base_url}/api/chat",
                     json=payload,
                 ) as response:
                     if response.status_code != 200:
-                        err_text = await response.aread()
-                        logger.error(f"Ollama error {response.status_code}: {err_text.decode('utf-8', errors='replace')}")
-                        yield f"[Ollama Error: Status {response.status_code}. Is '{self.model_name}' downloaded? Run 'ollama pull {self.model_name}']"
-                        return
+                        err_text = (await response.aread()).decode("utf-8", errors="replace")
+                        logger.warning(f"Ollama '{self.model_name}' returned {response.status_code}: {err_text[:200]}")
+                        raise ProviderUnavailable(f"Ollama status {response.status_code}")
 
                     async for line in response.aiter_lines():
                         if not line:
                             continue
                         try:
                             chunk = json.loads(line)
-                            if "message" in chunk and "content" in chunk["message"]:
-                                content = chunk["message"]["content"]
-                                if content:
-                                    yield content
-                            if chunk.get("done", False):
-                                break
                         except json.JSONDecodeError:
                             continue
-
-        except httpx.ConnectError:
-            gemini_key = os.environ.get("GEMINI_API_KEY", "").strip()
-            if gemini_key:
-                from edith.providers.cloud_gemini import GeminiCloudProvider
-                gemini_prov = GeminiCloudProvider()
-                logger.info("Ollama unreachable: Automatically falling back to Gemini Cloud provider.")
-                async for chunk in gemini_prov.generate_stream(messages, temperature=temperature, max_tokens=max_tokens):
-                    yield chunk
-                return
-
-            u_title = settings.user.title or "Boss"
-            fallback_greeting = (
-                f"Right away, {u_title}. My local Ollama neural engine is currently unreachable on port 11434.\n\n"
-                f"To enable offline conversational reasoning for general queries:\n"
-                f"1. Start Ollama with `ollama serve` in a terminal.\n"
-                f"2. Or switch to Gemini Cloud in the model selector above if you have an API key configured.\n\n"
-                f"All desktop actions (`open <app>`, `find files`, `active window`, `diagnostics`), task management, and system automations remain 100% online and at your command, {u_title}."
-            )
-            for word in fallback_greeting.split(" "):
-                yield word + " "
+                        if chunk.get("error"):
+                            raise ProviderUnavailable(f"Ollama error: {chunk['error']}")
+                        content = (chunk.get("message") or {}).get("content")
+                        if content:
+                            emitted = True
+                            yield content
+                        if chunk.get("done", False):
+                            break
+        except ProviderUnavailable:
+            raise
+        except (httpx.ConnectError, httpx.ConnectTimeout) as e:
+            raise ProviderUnavailable("Local Ollama engine is not running") from e
         except Exception as e:
-            logger.error(f"Exception during Ollama streaming: {e}")
-            yield (
-                "Boss, I couldn't reach the local neural engine (`qwen2.5:3b`).\n\n"
-                "Please verify Ollama is running (`ollama serve`), or configure Gemini Cloud in the model switcher above. "
-                "All desktop actions and system controls remain ready at your service."
-            )
+            if emitted:
+                # Partial answer already delivered: stop quietly rather than restart on another provider.
+                logger.warning(f"Ollama stream interrupted after partial output: {e}")
+                return
+            raise ProviderUnavailable(f"Ollama stream failed: {e}") from e
 
     async def generate(
         self,

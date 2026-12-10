@@ -75,7 +75,20 @@ class VoiceIPCClient:
             logger.warning(f"Failed to transmit Voice IPC event: {e}")
 
     def stop(self):
+        """Stops the client. Safe to call from inside or outside a running event loop (e.g. on Ctrl+C)."""
         self._running = False
-        if self.ws:
-            asyncio.create_task(self.ws.close())
+        ws, self.ws = self.ws, None
+        if not ws:
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            loop = None
+        try:
+            if loop is not None:
+                loop.create_task(ws.close())
+            else:
+                asyncio.run(ws.close())
+        except Exception:
+            pass  # connection already gone; nothing left to close
 

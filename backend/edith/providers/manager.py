@@ -1,53 +1,260 @@
 """
-Central Model Manager & Router for EDITH.
-Coordinates dynamic model switching between local Ollama, Groq, and Gemini (Pro & Flash) cloud providers.
+Central Model Manager & Smart Router for EDITH.
+
+Decides, per query, whether to answer with the local (offline) Ollama model or an
+online cloud model (Groq, then Gemini), and falls back gracefully between them.
+
+Routing modes (persisted in data/llm_routing.json, changeable from the app):
+  - "auto"    : pick per query (default). Private / desktop / quick chat stays local;
+                news, live facts, and heavy reasoning or code go online.
+  - "offline" : always local first; cloud is only an emergency fallback.
+  - "online"  : always cloud first; local is the fallback when the internet is down.
+
+Only models that are actually installed in Ollama are ever used for local answers:
+nothing is downloaded automatically.
 """
 
 from __future__ import annotations
+
+import asyncio
+import json
 import os
-from typing import Dict, Any, List, Optional
+import re
+import time
+from dataclasses import dataclass, asdict
+from typing import Any, AsyncGenerator, Dict, List, Optional, Tuple
+
 from loguru import logger
 
-from edith.config import settings
-from edith.providers.base import BaseLLMProvider
-from edith.providers.ollama import OllamaProvider
+from edith.config import settings, find_project_root
+from edith.providers.base import BaseLLMProvider, ProviderUnavailable
 from edith.providers.cloud_gemini import GeminiCloudProvider
 from edith.providers.groq_provider import GroqProvider
 from edith.providers.hardware import HardwareProfiler
+from edith.providers.ollama import OllamaProvider
 
+ROUTING_FILE = find_project_root() / "data" / "llm_routing.json"
+VALID_MODES = ("auto", "offline", "online")
+
+GROQ_ONLINE_MODEL = "openai/gpt-oss-120b"
+GEMINI_ONLINE_MODEL = "gemini-2.5-flash"
+
+# Local models we prefer, best first. The first installed one wins.
+LOCAL_PREFERENCE = ("edith:latest", "edith", "qwen2.5:3b", "llama3.2:3b", "gemma4:e2b", "qwen2.5:7b")
+
+
+@dataclass
+class RouteDecision:
+    mode: str          # "offline_local" | "online_cloud"
+    provider: str      # "ollama" | "groq" | "gemini"
+    model: str
+    reason: str
+
+    def to_dict(self) -> Dict[str, Any]:
+        return asdict(self)
+
+
+# --------------------------------------------------------------------------- #
+# Query classification
+# --------------------------------------------------------------------------- #
+
+_PRIVATE_OR_DESKTOP = (
+    "open ", "launch ", "start ", "close ", "kill ", "file", "folder", "directory",
+    "workspace", "terminal", "command", "process", "window", "cpu", "ram", "memory",
+    "disk", "battery", "diagnostic", "virtual mouse", "camera mouse", "my task", "tasks",
+    "reminder", "remind me", "my name", "my preference", "password", "private",
+    "secret", "screenshot", "clipboard", "volume", "brightness", "shutdown", "restart",
+    "lock ", "my pc", "my computer", "my laptop", "this pc", "offline",
+)
+
+_ONLINE_HINTS = (
+    "news", "headline", "latest", "today", "tonight", "this week", "right now",
+    "currently", "current ", "weather", "forecast", "stock", "share price", "price of",
+    "crypto", "bitcoin", "exchange rate", "score", "match", "who won", "election",
+    "release date", "search the web", "search online", "google", "look up", "online",
+    "trending", "2025", "2026", "2027",
+)
+
+_HEAVY_HINTS = (
+    "write a", "write me", "generate", "build ", "create a", "code", "function",
+    "script", "program", "debug", "refactor", "algorithm", "explain in detail",
+    "step by step", "compare", "analyse", "analyze", "essay", "report", "plan for",
+    "translate", "summarize this", "summarise this", "research", "proof", "calculate",
+)
+
+_SMALL_TALK = re.compile(
+    r"^(hi|hello|hey|yo|thanks|thank you|ok|okay|good (morning|afternoon|evening|night)|"
+    r"how are you|what's up|whats up|bye|goodbye)\b",
+    re.IGNORECASE,
+)
+
+
+def classify_query(prompt: str) -> Tuple[str, str]:
+    """Returns ("offline" | "online", human-readable reason) for a user prompt."""
+    low = (prompt or "").lower().strip()
+    if not low:
+        return "offline", "empty prompt"
+    if _SMALL_TALK.match(low) and len(low.split()) <= 6:
+        return "offline", "quick chat stays on the local model"
+    if any(k in low for k in _PRIVATE_OR_DESKTOP):
+        return "offline", "personal / desktop request kept private on this PC"
+    if any(k in low for k in _ONLINE_HINTS):
+        return "online", "needs fresh, real-world information"
+    if any(k in low for k in _HEAVY_HINTS) or len(low.split()) >= 40:
+        return "online", "complex task: using the stronger cloud model"
+    return "offline", "general question answered locally"
+
+
+# --------------------------------------------------------------------------- #
+# Connectivity
+# --------------------------------------------------------------------------- #
+
+_net_cache: Dict[str, Any] = {"ok": None, "at": 0.0}
+
+
+async def internet_available(ttl: float = 30.0) -> bool:
+    """Cheap cached reachability check (TCP connect to public DNS resolvers)."""
+    now = time.monotonic()
+    if _net_cache["ok"] is not None and now - _net_cache["at"] < ttl:
+        return bool(_net_cache["ok"])
+
+    async def _probe(host: str) -> bool:
+        try:
+            _r, w = await asyncio.wait_for(asyncio.open_connection(host, 443), timeout=1.5)
+            w.close()
+            return True
+        except Exception:
+            return False
+
+    results = await asyncio.gather(_probe("1.1.1.1"), _probe("8.8.8.8"))
+    ok = any(results)
+    _net_cache.update(ok=ok, at=now)
+    return ok
+
+
+def soft_fallback_message() -> str:
+    """Gentle reply used when no model at all can answer right now."""
+    title = settings.user.title or "Boss"
+    return (
+        f"I'm sorry, {title} — I can't reach any of my thinking engines at the moment. "
+        "My local model isn't responding and the online models are out of reach too.\n\n"
+        "Nothing is lost, and your desktop controls, tasks and reminders still work. "
+        "Give me a moment and try again, or check that Ollama is running on your PC."
+    )
+
+
+# --------------------------------------------------------------------------- #
+# Manager
+# --------------------------------------------------------------------------- #
 
 class ModelManager:
-    """Manages active LLM provider instance, fallback policies, and dynamic switching."""
+    """Holds the active model selection, routing mode and the fallback policy."""
 
     def __init__(self):
         self.hardware = HardwareProfiler.detect_capabilities()
-        self.active_provider_type: str = self._detect_best_provider()
-        if self.active_provider_type == "gemini":
-            self.active_model_name = "gemini-2.5-pro"
-        elif self.active_provider_type == "groq":
-            self.active_model_name = "openai/gpt-oss-120b"
-        else:
-            self.active_model_name = settings.models.local.routing_model
-        self.active_provider: BaseLLMProvider = self._create_provider(
-            self.active_provider_type,
-            self.active_model_name,
-        )
+        self._manual_override = False
+        self._installed_cache: Dict[str, Any] = {"models": [], "at": 0.0}
+        self.routing_mode: str = self._load_routing_mode()
+        self.active_provider_type: str = "ollama"
+        self.active_model_name: str = settings.models.local.routing_model or LOCAL_PREFERENCE[0]
+        self.active_provider: BaseLLMProvider = self._create_provider("ollama", self.active_model_name)
+        self.last_route: Optional[RouteDecision] = None
 
-    def _detect_best_provider(self) -> str:
-        """Default to configured primary_provider (local Ollama) so desktop/MCP stay local; cloud is used on demand or fallback."""
-        primary = (settings.models.primary_provider or "ollama").lower()
-        if primary == "gemini" and not os.environ.get("GEMINI_API_KEY", "").strip():
-            return "groq" if os.environ.get("GROQ_API_KEY", "").strip() else "ollama"
-        if primary == "groq" and not os.environ.get("GROQ_API_KEY", "").strip():
-            return "gemini" if os.environ.get("GEMINI_API_KEY", "").strip() else "ollama"
-        return primary
+    # ---- persistence -------------------------------------------------------
+
+    @staticmethod
+    def _load_routing_mode() -> str:
+        try:
+            data = json.loads(ROUTING_FILE.read_text(encoding="utf-8"))
+            mode = str(data.get("mode", "auto")).lower()
+            return mode if mode in VALID_MODES else "auto"
+        except Exception:
+            return "auto"
+
+    def set_routing_mode(self, mode: str) -> str:
+        mode = (mode or "auto").lower()
+        if mode not in VALID_MODES:
+            raise ValueError(f"mode must be one of {VALID_MODES}")
+        self.routing_mode = mode
+        # Choosing a routing mode hands control back to the smart router.
+        self._manual_override = False
+        try:
+            ROUTING_FILE.parent.mkdir(parents=True, exist_ok=True)
+            ROUTING_FILE.write_text(json.dumps({"mode": mode}), encoding="utf-8")
+        except Exception as e:
+            logger.warning(f"Could not persist routing mode: {e}")
+        logger.info(f"LLM routing mode set to '{mode}'")
+        return mode
+
+    # ---- local model discovery --------------------------------------------
+
+    @staticmethod
+    def _match_installed_model(target: str, installed: List[str]) -> Optional[str]:
+        """Matches exact tag or base family name against installed Ollama models."""
+        if not target or not installed:
+            return None
+        low = {m.lower(): m for m in installed}
+        t = target.lower()
+        if t in low:
+            return low[t]
+        if f"{t}:latest" in low:
+            return low[f"{t}:latest"]
+        base = t.split(":", 1)[0]
+        for m in installed:
+            if m.lower().split(":", 1)[0] == base:
+                return m
+        return None
+
+    async def installed_local_models(self, ttl: float = 20.0) -> List[str]:
+        now = time.monotonic()
+        if self._installed_cache["models"] and now - self._installed_cache["at"] < ttl:
+            return list(self._installed_cache["models"])
+        prov = OllamaProvider(base_url=settings.models.local.ollama_base_url)
+        models: List[str] = []
+        if await prov.is_available():
+            models = await prov.list_installed_models()
+        self._installed_cache.update(models=models, at=now)
+        return models
+
+    async def resolve_local_model(self) -> Optional[str]:
+        """Best installed local model: the manual pick, then config, then preference list."""
+        installed = await self.installed_local_models()
+        if not installed:
+            return None
+        candidates: List[str] = []
+        if self._manual_override and self.active_provider_type == "ollama":
+            candidates.append(self.active_model_name)
+        candidates += [
+            settings.models.local.routing_model or "",
+            *LOCAL_PREFERENCE,
+            settings.models.local.complex_model or "",
+        ]
+        for c in candidates:
+            hit = self._match_installed_model(c, installed)
+            if hit:
+                return hit
+        return installed[0]
+
+    async def auto_select_local_model(self) -> str:
+        """Startup hook: point the active local model at something that is installed."""
+        if self._manual_override and self.active_provider_type != "ollama":
+            return self.active_model_name
+        chosen = await self.resolve_local_model()
+        if chosen and (chosen != self.active_model_name or self.active_provider_type != "ollama"):
+            logger.info(f"Local model resolved to installed '{chosen}'")
+            self.active_provider_type = "ollama"
+            self.active_model_name = chosen
+            self.active_provider = self._create_provider("ollama", chosen)
+        return self.active_model_name
+
+    # ---- provider factory --------------------------------------------------
 
     def _create_provider(self, provider_type: str, model_name: str) -> BaseLLMProvider:
         if provider_type == "groq":
             return GroqProvider(model_name=model_name)
         if provider_type == "gemini":
             return GeminiCloudProvider(model_name=model_name)
-        threads = 6 if not self.hardware["has_cuda"] else 4
+        threads = 6 if not self.hardware.get("has_cuda") else 4
         return OllamaProvider(
             model_name=model_name,
             base_url=settings.models.local.ollama_base_url,
@@ -56,196 +263,201 @@ class ModelManager:
 
     @staticmethod
     def _infer_provider_type(model_name: str) -> str:
-        low = model_name.lower()
-        if "gemini" in low or "gemma" in low:
+        low = model_name.lower().strip()
+        if low.startswith("gemini"):
             return "gemini"
-        if any(k in low for k in ("llama", "mixtral", "groq", "gpt-oss", "allam", "qwen/qwen3")):
+        if low.startswith(("openai/", "qwen/", "meta-llama/", "moonshotai/")) or any(
+            k in low for k in ("versatile", "instant", "mixtral", "gpt-oss", "allam")
+        ):
             return "groq"
         return "ollama"
 
     async def switch_model(self, model_name: str, provider_type: Optional[str] = None) -> Dict[str, Any]:
-        """Dynamically switches the active inference model."""
+        """User picked a specific model in the app: honour it first, keep fallbacks behind it."""
         if provider_type is None:
-            provider_type = self._infer_provider_type(model_name)
+            installed = await self.installed_local_models(ttl=0)
+            matched = self._match_installed_model(model_name, installed)
+            if matched:
+                provider_type, model_name = "ollama", matched
+            else:
+                provider_type = self._infer_provider_type(model_name)
 
         logger.info(f"Switching active model to '{model_name}' (Provider: {provider_type})")
-        new_provider = self._create_provider(provider_type, model_name)
-
-        self.active_provider = new_provider
+        self._manual_override = True
+        self.active_provider = self._create_provider(provider_type, model_name)
         self.active_model_name = model_name
         self.active_provider_type = provider_type
-
         return {
             "status": "success",
             "active_model": self.active_model_name,
             "provider": self.active_provider_type,
-            "available": await new_provider.is_available(),
+            "available": await self.active_provider.is_available(),
         }
 
+    # ---- model catalogue for the UI ----------------------------------------
+
     async def get_available_models(self) -> Dict[str, Any]:
-        """Returns all locally installed models and available Groq & Gemini Pro/Flash cloud models."""
-        ollama_models = []
-        ollama_prov = OllamaProvider(base_url=settings.models.local.ollama_base_url)
-        if await ollama_prov.is_available():
-            ollama_models = await ollama_prov.list_installed_models()
+        installed = await self.installed_local_models()
+        has_gemini = bool(os.environ.get("GEMINI_API_KEY", "").strip())
+        has_groq = bool(os.environ.get("GROQ_API_KEY", "").strip())
+        online = await internet_available()
 
-        has_gemini_key = bool(os.environ.get("GEMINI_API_KEY", "").strip())
-        has_groq_key = bool(os.environ.get("GROQ_API_KEY", "").strip())
-
+        local_list = [
+            {"name": m, "description": "Installed local model (offline, private)", "type": "local", "installed": True}
+            for m in installed
+        ]
+        resolved_local = await self.resolve_local_model()
         return {
-            "active_model": self.active_model_name,
+            "active_model": self.active_model_name if self._manual_override else (resolved_local or self.active_model_name),
             "active_provider": self.active_provider_type,
-            "installed_local_models": ollama_models,
-            "suggested_local_models": [
-                {"name": "qwen2.5:3b", "description": "Ultra-fast local (Ryzen 5 CPU optimized, ~2GB RAM)", "type": "local"},
-                {"name": "qwen2.5:7b", "description": "High reasoning local (~5GB RAM / CUDA VRAM)", "type": "local"},
-                {"name": "llama3.2:3b", "description": "Llama 3.2 3B compact local", "type": "local"},
-            ],
+            "manual_override": self._manual_override,
+            "routing_mode": self.routing_mode,
+            "internet": online,
+            "local_engine": bool(installed),
+            "installed_local_models": installed,
+            "suggested_local_models": local_list,
             "cloud_models": [
-                {"name": "gemini-2.5-pro", "description": "Google Gemini 2.5 Pro (Flagship reasoning)", "provider": "gemini", "available": has_gemini_key},
-                {"name": "gemini-3.1-pro-preview", "description": "Google Gemini 3.1 Pro Preview (Next-gen Pro)", "provider": "gemini", "available": has_gemini_key},
-                {"name": "gemini-2.5-flash", "description": "Google Gemini 2.5 Flash (Ultra-fast cloud)", "provider": "gemini", "available": has_gemini_key},
-                {"name": "openai/gpt-oss-120b", "description": "Groq — GPT-OSS 120B (High capability cloud)", "provider": "groq", "available": has_groq_key},
-                {"name": "openai/gpt-oss-20b", "description": "Groq — GPT-OSS 20B (Fast cloud)", "provider": "groq", "available": has_groq_key},
-                {"name": "qwen/qwen3.8-27b", "description": "Groq — Qwen 3.8 27B (Fast cloud)", "provider": "groq", "available": has_groq_key},
+                {"name": GROQ_ONLINE_MODEL, "description": "Groq GPT-OSS 120B: strong, very fast", "provider": "groq", "available": has_groq and online},
+                {"name": "openai/gpt-oss-20b", "description": "Groq GPT-OSS 20B: fastest cloud", "provider": "groq", "available": has_groq and online},
+                {"name": "llama-3.3-70b-versatile", "description": "Groq Llama 3.3 70B", "provider": "groq", "available": has_groq and online},
+                {"name": GEMINI_ONLINE_MODEL, "description": "Google Gemini 2.5 Flash", "provider": "gemini", "available": has_gemini and online},
             ],
-            "hardware_mode": "cuda_accelerated" if self.hardware["has_cuda"] else "cpu_efficient",
+            "hardware_mode": "cuda_accelerated" if self.hardware.get("has_cuda") else "cpu_efficient",
         }
 
     def get_provider(self) -> BaseLLMProvider:
         return self.active_provider
 
-    @staticmethod
-    def is_non_desktop_or_news_query(prompt: str) -> bool:
+    # ---- routing -----------------------------------------------------------
+
+    async def plan_route(self, prompt: str) -> List[Tuple[BaseLLMProvider, RouteDecision]]:
+        """Ordered list of (provider, decision) to try for this prompt."""
+        local_model = await self.resolve_local_model()
+        online = await internet_available()
+        has_groq = bool(os.environ.get("GROQ_API_KEY", "").strip())
+        has_gemini = bool(os.environ.get("GEMINI_API_KEY", "").strip())
+
+        local: List[Tuple[BaseLLMProvider, RouteDecision]] = []
+        if local_model:
+            local.append((
+                self._create_provider("ollama", local_model),
+                RouteDecision("offline_local", "ollama", local_model, ""),
+            ))
+        cloud: List[Tuple[BaseLLMProvider, RouteDecision]] = []
+        if online and has_groq:
+            cloud.append((GroqProvider(GROQ_ONLINE_MODEL), RouteDecision("online_cloud", "groq", GROQ_ONLINE_MODEL, "")))
+        if online and has_gemini:
+            cloud.append((GeminiCloudProvider(GEMINI_ONLINE_MODEL), RouteDecision("online_cloud", "gemini", GEMINI_ONLINE_MODEL, "")))
+
+        # A model picked by hand in the app always goes first.
+        manual: List[Tuple[BaseLLMProvider, RouteDecision]] = []
+        if self._manual_override:
+            mode = "offline_local" if self.active_provider_type == "ollama" else "online_cloud"
+            if mode == "offline_local" or online:
+                manual.append((
+                    self.active_provider,
+                    RouteDecision(mode, self.active_provider_type, self.active_model_name, "model chosen in the app"),
+                ))
+
+        if self.routing_mode == "offline":
+            preferred, reason = "offline", "offline mode is on"
+        elif self.routing_mode == "online":
+            preferred, reason = "online", "online mode is on"
+        else:
+            preferred, reason = classify_query(prompt)
+
+        if preferred == "online" and not cloud:
+            reason = "no internet connection, answering locally" if not online else "no cloud key configured, answering locally"
+            preferred = "offline"
+
+        ordered = manual + (cloud + local if preferred == "online" else local + cloud)
+        seen, plan = set(), []
+        for prov, dec in ordered:
+            key = (dec.provider, dec.model)
+            if key in seen:
+                continue
+            seen.add(key)
+            if not dec.reason:
+                dec.reason = reason
+            plan.append((prov, dec))
+        return plan
+
+    def get_provider_for_prompt(self, prompt: str) -> Tuple[BaseLLMProvider, str, str]:
+        """Sync best-guess (used for logging only). Real routing happens in stream_routed."""
+        mode = "offline_local" if self.active_provider_type == "ollama" else "online_cloud"
+        return self.active_provider, self.active_model_name, mode
+
+    async def stream_routed(
+        self,
+        messages: List[Dict[str, str]],
+        temperature: float = 0.7,
+        max_tokens: Optional[int] = None,
+    ) -> AsyncGenerator[Dict[str, Any], None]:
         """
-        Determines whether a prompt is about news, world events, or general knowledge
-        rather than desktop/workspace/personal operations.
+        Yields events:
+          {"type": "route", ...RouteDecision}   whenever a provider starts answering
+          {"type": "token", "content": str}
+          {"type": "fallback", "from": model, "reason": str}  when a provider is skipped
+        Never raises: if nothing can answer, yields a gentle message as tokens.
         """
-        low = prompt.lower().strip()
-        desktop_or_personal_keywords = (
-            "open ", "launch ", "start ", "run ", "close ", "file", "folder",
-            "directory", "workspace", "git ", "terminal", "command", "process",
-            "window", "cpu", "ram", "memory", "disk", "diagnostic", "virtual mouse",
-            "camera mouse", "task", "plan", "reminder", "remind me", "my name",
-            "my preference", "build ", "develop ", "create project", "edith",
-            "mcp", "gmail", "email", "calendar", "github", "sqlite", "duckduckgo",
-            "context7", "sequential-thinking", "knowledge-memory", "note",
-        )
-        if any(kw in low for kw in desktop_or_personal_keywords):
-            return False
+        prompt = next((m.get("content", "") for m in reversed(messages) if m.get("role") == "user"), "")
+        plan = await self.plan_route(prompt)
 
-        online_triggers = (
-            "news", "headline", "what happened", "what's happening", "whats happening",
-            "latest", "today", "weather", "stock", "price", "crypto", "bitcoin",
-            "who is", "who won", "when did", "where is", "why did", "explain ",
-            "what is ", "how does ", "history", "science", "sports", "score",
-            "movie", "tech", "ai ", "world", "politics", "country", "capital",
-        )
-        if any(t in low for t in online_triggers):
-            return True
+        for prov, decision in plan:
+            emitted = False
+            try:
+                async for token in prov.generate_stream(messages, temperature=temperature, max_tokens=max_tokens):
+                    if not emitted:
+                        emitted = True
+                        self.last_route = decision
+                        yield {"type": "route", **decision.to_dict()}
+                    yield {"type": "token", "content": token}
+                if emitted:
+                    return
+                logger.warning(f"{decision.provider}:{decision.model} returned nothing, falling back")
+            except ProviderUnavailable as e:
+                logger.warning(f"{decision.provider}:{decision.model} unavailable ({e}), falling back")
+            except Exception as e:
+                if emitted:
+                    logger.warning(f"{decision.provider}:{decision.model} interrupted: {e}")
+                    return
+                logger.warning(f"{decision.provider}:{decision.model} failed ({e}), falling back")
+            yield {"type": "fallback", "from": decision.model, "provider": decision.provider}
 
-        return len(low.split()) >= 4
+        self.last_route = RouteDecision("unavailable", "none", "none", "no engine reachable")
+        yield {"type": "route", **self.last_route.to_dict()}
+        for word in soft_fallback_message().split(" "):
+            yield {"type": "token", "content": word + " "}
 
-    def get_provider_for_prompt(self, prompt: str) -> tuple[BaseLLMProvider, str, str]:
-        """
-        Smart router:
-        - News & general non-desktop queries -> Online Cloud LLM (Gemini Pro / Groq, never local Qwen).
-        - Desktop / workspace / personal queries -> active selected provider.
-        """
-        is_local_ollama = (
-            self.active_provider_type == "ollama"
-            and type(self.active_provider).__name__ == "OllamaProvider"
-        )
-        if is_local_ollama and self.is_non_desktop_or_news_query(prompt):
-            has_gemini = bool(os.environ.get("GEMINI_API_KEY", "").strip())
-            has_groq = bool(os.environ.get("GROQ_API_KEY", "").strip())
-            if has_gemini:
-                return GeminiCloudProvider(model_name="gemini-2.5-pro"), "gemini-2.5-pro", "online_cloud"
-            if has_groq:
-                return GroqProvider(model_name="openai/gpt-oss-120b"), "openai/gpt-oss-120b", "online_cloud"
-
-        source_mode = "offline_local" if is_local_ollama else "online_cloud"
-        actual_model = getattr(self.active_provider, "model_name", self.active_model_name)
-        return self.active_provider, actual_model, source_mode
-
-    def _get_fallback_candidates(self, last_user_prompt: str) -> List[BaseLLMProvider]:
-        """Builds ordered provider fallback chain: Routed/Active -> Groq -> Gemini."""
-        primary_prov, _, _ = self.get_provider_for_prompt(last_user_prompt)
-        candidates: List[BaseLLMProvider] = [primary_prov]
-        if type(primary_prov).__name__ != "MockLLMProvider":
-            if os.environ.get("GROQ_API_KEY", "").strip() and not isinstance(primary_prov, GroqProvider):
-                candidates.append(GroqProvider(model_name="openai/gpt-oss-120b"))
-            if os.environ.get("GEMINI_API_KEY", "").strip() and not isinstance(primary_prov, GeminiCloudProvider):
-                candidates.append(GeminiCloudProvider(model_name="gemini-2.5-pro"))
-        return candidates
+    async def generate_stream_with_fallback(
+        self,
+        messages: List[Dict[str, str]],
+        temperature: float = 0.7,
+        max_tokens: Optional[int] = None,
+    ) -> AsyncGenerator[str, None]:
+        """Token-only wrapper around stream_routed (kept for older callers)."""
+        async for ev in self.stream_routed(messages, temperature=temperature, max_tokens=max_tokens):
+            if ev["type"] == "token":
+                yield ev["content"]
 
     async def generate_with_fallback(
         self,
         messages: List[Dict[str, str]],
         temperature: float = 0.2,
         max_tokens: int = 600,
+        soft_fallback: bool = False,
     ) -> str:
-        """Non-streaming completion with automatic provider fallback."""
-        last_user_prompt = next(
-            (m.get("content", "") for m in reversed(messages) if m.get("role") == "user"),
-            "",
-        )
-        last_err: Optional[Exception] = None
-        for prov in self._get_fallback_candidates(last_user_prompt):
-            try:
-                if not await prov.is_available():
-                    continue
-                text = await prov.generate(
-                    messages,
-                    temperature=temperature,
-                    max_tokens=max_tokens,
-                )
-                if text and text.strip():
-                    return text
-            except Exception as e:
-                last_err = e
-                logger.warning(f"Provider {type(prov).__name__} generate failed, trying fallback: {e}")
-
-        if last_err:
-            raise last_err
-        raise RuntimeError("No LLM provider is currently available.")
-
-    async def generate_stream_with_fallback(
-        self,
-        messages: List[Dict[str, str]],
-        temperature: float = 0.7,
-        max_tokens: int = 2048,
-    ):
-        """
-        Streams tokens using the smart-routed provider first, falling back through
-        available providers (Active/Routed -> Groq -> Gemini) on failure.
-        """
-        last_user_prompt = next(
-            (m.get("content", "") for m in reversed(messages) if m.get("role") == "user"),
-            "",
-        )
-        last_err: Optional[Exception] = None
-        for prov in self._get_fallback_candidates(last_user_prompt):
-            try:
-                if not await prov.is_available():
-                    continue
-                emitted = False
-                async for token in prov.generate_stream(
-                    messages,
-                    temperature=temperature,
-                    max_tokens=max_tokens,
-                ):
-                    emitted = True
-                    yield token
-                if emitted:
-                    return
-            except Exception as e:
-                last_err = e
-                logger.warning(f"Provider {type(prov).__name__} stream failed, trying fallback: {e}")
-
-        if last_err:
-            raise last_err
-        raise RuntimeError("No LLM provider is currently available.")
+        """Full completion. Raises RuntimeError when nothing can answer, unless soft_fallback=True."""
+        chunks: List[str] = []
+        unavailable = False
+        async for ev in self.stream_routed(messages, temperature=temperature, max_tokens=max_tokens):
+            if ev["type"] == "route" and ev.get("mode") == "unavailable":
+                unavailable = True
+            elif ev["type"] == "token":
+                chunks.append(ev["content"])
+        if unavailable and not soft_fallback:
+            raise RuntimeError("No LLM provider is currently available.")
+        return "".join(chunks)
 
 
 # Global singleton instance
