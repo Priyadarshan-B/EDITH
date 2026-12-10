@@ -1,5 +1,15 @@
 [
   {
+    "id": "pat_1796391972146",
+    "prompt": "tdy news in india",
+    "intent_or_tool": "world_knowledge",
+    "source_mode": "online_cloud",
+    "model_used": "gemini-2.5-pro",
+    "learned_summary": "Hey Boss! \ud83d\udc4b **Quick heads\u2011up:** The DuckDuckGo search we tried just hit a rate\u2011limit snag \u2013 it looks like we made requests a bit too fast, so no fresh web results came back this time. **No worries, though!** I\u2019ve got a h",
+    "confidence": 0.9,
+    "timestamp": "2026-12-04 07:16:12 PM"
+  },
+  {
     "id": "pat_1795634812140",
     "prompt": "Execute system status check.",
     "intent_or_tool": "world_knowledge",
