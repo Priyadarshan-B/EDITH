@@ -1,5 +1,35 @@
 [
   {
+    "id": "pat_1796959666202",
+    "prompt": "Add a task for tdy to punch biometric in afternoon",
+    "intent_or_tool": "assistant_chat",
+    "source_mode": "offline_local",
+    "model_used": "EDITH tracker",
+    "learned_summary": "Added **For tdy to punch biometric in** (medium priority, due today at 3:00 PM).",
+    "confidence": 0.9,
+    "timestamp": "2026-12-11 08:57:46 AM"
+  },
+  {
+    "id": "pat_1796959587700",
+    "prompt": "Tdys news in tamilnadu",
+    "intent_or_tool": "assistant_chat",
+    "source_mode": "offline_local",
+    "model_used": "edith:latest",
+    "learned_summary": "Here are some key headlines about Tamil Nadu elections from today's news: 1. Modi won West Bengal, and Vijay won Tamil Nadu in a wave of anti-incumbency. 2. The Madras High Court said demanding a separate state for Tamil",
+    "confidence": 0.9,
+    "timestamp": "2026-12-11 08:56:27 AM"
+  },
+  {
+    "id": "pat_1796959555489",
+    "prompt": "Hi edith",
+    "intent_or_tool": "assistant_chat",
+    "source_mode": "offline_local",
+    "model_used": "EDITH tracker",
+    "learned_summary": "Yes, boss? I'm listening.",
+    "confidence": 0.9,
+    "timestamp": "2026-12-11 08:55:55 AM"
+  },
+  {
     "id": "pat_1796941000319",
     "prompt": "Explain in two sentences what a hash map is",
     "intent_or_tool": "assistant_chat",
