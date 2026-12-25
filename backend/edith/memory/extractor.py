@@ -6,11 +6,11 @@ Synchronizes knowledge across SQLite and ChromaDB vector store.
 
 from __future__ import annotations
 import re
-from datetime import datetime
 from typing import List, Dict, Any, Optional
 from loguru import logger
 from sqlalchemy import select
 
+from edith.core.timeutils import utc_now_naive
 from edith.memory.database import get_async_session
 from edith.memory.models import UserFact
 from edith.memory.vector_store import vector_store
@@ -109,7 +109,7 @@ class MemoryExtractor:
             existing = result.scalar_one_or_none()
 
             if existing:
-                existing.last_verified = datetime.utcnow()
+                existing.last_verified = utc_now_naive()
                 existing.confidence_score = max(existing.confidence_score, confidence)
                 await session.commit()
                 # Re-index in ChromaDB
@@ -126,8 +126,8 @@ class MemoryExtractor:
                 category=category,
                 fact_content=fact_content,
                 confidence_score=confidence,
-                created_at=datetime.utcnow(),
-                last_verified=datetime.utcnow(),
+                created_at=utc_now_naive(),
+                last_verified=utc_now_naive(),
             )
             session.add(new_fact)
             await session.commit()

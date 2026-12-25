@@ -4,13 +4,16 @@ Neural Text-to-Speech (Edge-TTS) and Female English Voice Pack API for EDITH.
 
 from __future__ import annotations
 import asyncio
+from collections import OrderedDict
 import io
 import json
+import os
 import re
 import sys
 import wave
 from pathlib import Path
-from typing import List, Optional
+from typing import List, Optional, Tuple
+import httpx
 import numpy as np
 from fastapi import APIRouter, File, HTTPException, Query, UploadFile
 from fastapi.responses import Response
@@ -77,13 +80,28 @@ FEMALE_ENGLISH_VOICE_PACKS: List[VoicePackInfo] = [
 ]
 
 _VALID_VOICE_IDS = {v.id for v in FEMALE_ENGLISH_VOICE_PACKS}
+_VALID_STT_PROVIDERS = {"auto", "groq", "local"}
+_VALID_LOCAL_STT_MODELS = {"tiny.en", "base.en", "small.en"}
+_VALID_TTS_ENGINES = {"device", "neural"}
+GROQ_WHISPER_MODEL = "whisper-large-v3-turbo"
+_TTS_CACHE_MAX = 40
+_TTS_CACHE_MAX_CHARS = 180
 DEFAULT_VOICE_ID = "en-AU-NatashaNeural"
+DEFAULT_STT_PROVIDER = "auto"
+DEFAULT_LOCAL_STT_MODEL = "base.en"
+DEFAULT_TTS_ENGINE = "device"
 _VOICE_SETTINGS_PATH = find_project_root() / "data" / "voice_settings.json"
 
 
 def _load_voice_settings() -> dict:
-    """Loads persisted voice settings from disk, falling back to Natasha (AU)."""
-    state = {"active_voice": DEFAULT_VOICE_ID, "rate": 1.0}
+    """Loads persisted voice settings from disk, falling back to fast defaults."""
+    state = {
+        "active_voice": DEFAULT_VOICE_ID,
+        "rate": 1.0,
+        "stt_provider": DEFAULT_STT_PROVIDER,
+        "local_stt_model": DEFAULT_LOCAL_STT_MODEL,
+        "tts_engine": DEFAULT_TTS_ENGINE,
+    }
     try:
         if _VOICE_SETTINGS_PATH.exists():
             saved = json.loads(_VOICE_SETTINGS_PATH.read_text(encoding="utf-8"))
@@ -93,13 +111,22 @@ def _load_voice_settings() -> dict:
             rate = saved.get("rate")
             if isinstance(rate, (int, float)) and 0.5 <= float(rate) <= 1.5:
                 state["rate"] = round(float(rate), 2)
+            stt_p = saved.get("stt_provider")
+            if isinstance(stt_p, str) and stt_p in _VALID_STT_PROVIDERS:
+                state["stt_provider"] = stt_p
+            local_m = saved.get("local_stt_model")
+            if isinstance(local_m, str) and local_m in _VALID_LOCAL_STT_MODELS:
+                state["local_stt_model"] = local_m
+            tts_e = saved.get("tts_engine")
+            if isinstance(tts_e, str) and tts_e in _VALID_TTS_ENGINES:
+                state["tts_engine"] = tts_e
     except Exception as e:
         logger.warning(f"Could not load saved voice settings: {e}")
     return state
 
 
 def _save_voice_settings(state: dict) -> None:
-    """Persists active voice pack and rate to disk."""
+    """Persists active voice pack, rate, STT, and TTS settings to disk."""
     try:
         _VOICE_SETTINGS_PATH.parent.mkdir(parents=True, exist_ok=True)
         _VOICE_SETTINGS_PATH.write_text(json.dumps(state, indent=2), encoding="utf-8")
@@ -109,11 +136,15 @@ def _save_voice_settings(state: dict) -> None:
 
 # Active voice configuration (loaded from disk on startup)
 _voice_state = _load_voice_settings()
+_tts_cache: "OrderedDict[Tuple[str, float, str], bytes]" = OrderedDict()
 
 
 class VoiceSettingsUpdate(BaseModel):
     active_voice: Optional[str] = None
     rate: Optional[float] = Field(default=None, ge=0.5, le=1.5)
+    stt_provider: Optional[str] = None
+    local_stt_model: Optional[str] = None
+    tts_engine: Optional[str] = None
 
 
 class SynthesizeRequest(BaseModel):
@@ -148,19 +179,32 @@ def _format_edge_rate(rate: float) -> str:
     return f"{pct:+d}%"
 
 
-@router.get("/packs")
-async def get_voice_packs():
-    """Returns curated female English voice packs and current selection."""
+def _voice_settings_payload() -> dict:
     return {
         "active_voice": _voice_state["active_voice"],
         "rate": _voice_state["rate"],
+        "stt_provider": _voice_state["stt_provider"],
+        "local_stt_model": _voice_state["local_stt_model"],
+        "tts_engine": _voice_state["tts_engine"],
+        "groq_stt_available": bool(os.environ.get("GROQ_API_KEY", "").strip()),
+        "groq_stt_model": GROQ_WHISPER_MODEL,
+    }
+
+
+@router.get("/packs")
+async def get_voice_packs():
+    """Returns curated female English voice packs and current STT/TTS settings."""
+    return {
+        **_voice_settings_payload(),
         "packs": [p.model_dump() for p in FEMALE_ENGLISH_VOICE_PACKS],
     }
 
 
 @router.post("/settings")
 async def update_voice_settings(payload: VoiceSettingsUpdate):
-    """Updates and persists the active female English voice pack and speaking rate."""
+    """Updates and persists voice pack, speaking rate, STT provider/model, and TTS engine."""
+    global _backend_stt_model, _backend_stt_model_name
+
     if payload.active_voice is not None:
         if payload.active_voice not in _VALID_VOICE_IDS:
             raise HTTPException(
@@ -172,12 +216,35 @@ async def update_voice_settings(payload: VoiceSettingsUpdate):
     if payload.rate is not None:
         _voice_state["rate"] = round(payload.rate, 2)
 
-    _save_voice_settings(_voice_state)
+    if payload.stt_provider is not None:
+        if payload.stt_provider not in _VALID_STT_PROVIDERS:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Unsupported STT provider '{payload.stt_provider}'. Use auto, groq, or local.",
+            )
+        _voice_state["stt_provider"] = payload.stt_provider
 
-    return {
-        "active_voice": _voice_state["active_voice"],
-        "rate": _voice_state["rate"],
-    }
+    if payload.local_stt_model is not None:
+        if payload.local_stt_model not in _VALID_LOCAL_STT_MODELS:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Unsupported local STT model '{payload.local_stt_model}'. Use tiny.en, base.en, or small.en.",
+            )
+        if payload.local_stt_model != _voice_state["local_stt_model"]:
+            _backend_stt_model = None
+            _backend_stt_model_name = None
+        _voice_state["local_stt_model"] = payload.local_stt_model
+
+    if payload.tts_engine is not None:
+        if payload.tts_engine not in _VALID_TTS_ENGINES:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Unsupported TTS engine '{payload.tts_engine}'. Use device or neural.",
+            )
+        _voice_state["tts_engine"] = payload.tts_engine
+
+    _save_voice_settings(_voice_state)
+    return _voice_settings_payload()
 
 
 @router.post("/summarize")
@@ -220,7 +287,13 @@ async def summarize_for_speech(payload: SummarizeSpeechRequest):
 
 async def _synthesize_edge_mp3(text: str, voice: Optional[str], rate: Optional[float]) -> bytes:
     selected_voice = voice if (voice and voice in _VALID_VOICE_IDS) else _voice_state["active_voice"]
-    selected_rate = rate if rate is not None else _voice_state["rate"]
+    selected_rate = round(float(rate if rate is not None else _voice_state["rate"]), 2)
+    cacheable = len(text) <= _TTS_CACHE_MAX_CHARS
+    cache_key = (selected_voice, selected_rate, text)
+    if cacheable and cache_key in _tts_cache:
+        _tts_cache.move_to_end(cache_key)
+        return _tts_cache[cache_key]
+
     rate_str = _format_edge_rate(selected_rate)
 
     import edge_tts
@@ -234,6 +307,12 @@ async def _synthesize_edge_mp3(text: str, voice: Optional[str], rate: Optional[f
     audio_bytes = audio_buffer.getvalue()
     if not audio_bytes:
         raise RuntimeError("Edge-TTS returned empty audio stream.")
+
+    if cacheable:
+        _tts_cache[cache_key] = audio_bytes
+        _tts_cache.move_to_end(cache_key)
+        while len(_tts_cache) > _TTS_CACHE_MAX:
+            _tts_cache.popitem(last=False)
     return audio_bytes
 
 
@@ -272,6 +351,7 @@ async def synthesize_speech(payload: SynthesizeRequest):
 
 
 _backend_stt_model = None
+_backend_stt_model_name: Optional[str] = None
 
 
 def _ensure_project_root_on_path() -> None:
@@ -280,16 +360,44 @@ def _ensure_project_root_on_path() -> None:
         sys.path.insert(0, root_str)
 
 
+def _active_local_stt_model_name() -> str:
+    return _voice_state.get("local_stt_model") or settings.voice.stt.model_size or DEFAULT_LOCAL_STT_MODEL
+
+
 def _get_backend_stt():
-    global _backend_stt_model
-    if _backend_stt_model is None:
+    global _backend_stt_model, _backend_stt_model_name
+    target_model = _active_local_stt_model_name()
+    if _backend_stt_model is None or _backend_stt_model_name != target_model:
         _ensure_project_root_on_path()
         from voice_worker.stt import SpeechTranscriber
         from voice_worker.config import STTWorkerConfig
 
-        cfg = STTWorkerConfig(model_size=settings.voice.stt.model_size or "small.en")
+        cfg = STTWorkerConfig(model_size=target_model)
         _backend_stt_model = SpeechTranscriber(cfg)
+        _backend_stt_model_name = target_model
     return _backend_stt_model
+
+
+def _transcribe_groq_whisper_sync(raw_bytes: bytes, api_key: str) -> str:
+    """Fast cloud STT using Groq Whisper Turbo with EDITH domain normalization."""
+    _ensure_project_root_on_path()
+    from voice_worker.stt import normalize_edith_transcript
+
+    with httpx.Client(timeout=15.0) as client:
+        res = client.post(
+            "https://api.groq.com/openai/v1/audio/transcriptions",
+            headers={"Authorization": f"Bearer {api_key}"},
+            data={
+                "model": GROQ_WHISPER_MODEL,
+                "language": "en",
+                "response_format": "json",
+            },
+            files={"file": ("audio.wav", raw_bytes, "audio/wav")},
+        )
+    if res.status_code != 200:
+        raise RuntimeError(f"Groq Whisper HTTP {res.status_code}: {res.text[:200]}")
+    text = (res.json().get("text") or "").strip()
+    return normalize_edith_transcript(text)
 
 
 def _transcribe_wav_bytes_sync(raw_bytes: bytes) -> str:
@@ -313,16 +421,36 @@ def _transcribe_wav_bytes_sync(raw_bytes: bytes) -> str:
 
 @router.post("/transcribe")
 async def transcribe_audio(file: UploadFile = File(...)):
-    """Transcribes uploaded 16kHz mono PCM WAV audio using faster-whisper with EDITH domain biasing."""
+    """Transcribes uploaded 16kHz mono PCM WAV audio using Groq Whisper (default) or local faster-whisper."""
     raw = await file.read()
     if not raw:
         raise HTTPException(status_code=400, detail="Empty audio payload.")
+
+    pref = _voice_state.get("stt_provider", DEFAULT_STT_PROVIDER)
+    groq_key = os.environ.get("GROQ_API_KEY", "").strip()
+    use_groq = pref in ("auto", "groq") and bool(groq_key)
+
+    provider_used = "local"
+    model_used = _active_local_stt_model_name()
     try:
-        text = await asyncio.to_thread(_transcribe_wav_bytes_sync, raw)
+        if use_groq:
+            try:
+                text = await asyncio.to_thread(_transcribe_groq_whisper_sync, raw, groq_key)
+                provider_used = "groq"
+                model_used = GROQ_WHISPER_MODEL
+            except Exception as groq_err:
+                logger.warning(f"Groq Whisper STT failed; falling back to local faster-whisper: {groq_err}")
+                text = await asyncio.to_thread(_transcribe_wav_bytes_sync, raw)
+                provider_used = "local"
+                model_used = _active_local_stt_model_name()
+        else:
+            text = await asyncio.to_thread(_transcribe_wav_bytes_sync, raw)
+
         wake = _wake_match(text)
         return {
             "text": text,
-            "model": settings.voice.stt.model_size or "small.en",
+            "provider": provider_used,
+            "model": model_used,
             "wake": wake,
             # What to send to chat: the words after the wake phrase, or everything.
             "command": wake["command"] if wake else text,

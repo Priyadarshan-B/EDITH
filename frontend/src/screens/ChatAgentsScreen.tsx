@@ -55,6 +55,26 @@ interface ChatAgentsScreenProps {
   onOpenServerSettings?: () => void;
 }
 
+const MONTHS_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+function formatMessageDateTime(ts?: number): string {
+  if (!ts || !Number.isFinite(ts)) {
+    return '';
+  }
+  const d = new Date(ts);
+  if (Number.isNaN(d.getTime())) {
+    return '';
+  }
+  const day = String(d.getDate()).padStart(2, '0');
+  const mon = MONTHS_SHORT[d.getMonth()];
+  const year = d.getFullYear();
+  let hours = d.getHours();
+  const ampm = hours >= 12 ? 'PM' : 'AM';
+  hours = hours % 12 || 12;
+  const mins = String(d.getMinutes()).padStart(2, '0');
+  return `${day} ${mon} ${year} · ${hours}:${mins} ${ampm}`;
+}
+
 export const ChatAgentsScreen: React.FC<ChatAgentsScreenProps> = ({
   onOpenServerSettings,
 }) => {
@@ -97,12 +117,18 @@ export const ChatAgentsScreen: React.FC<ChatAgentsScreenProps> = ({
   const voiceState = useVoiceStore(s => s.state);
   const wakeWordEnabled = useVoiceStore(s => s.wakeWordEnabled);
   const ttsEnabled = useVoiceStore(s => s.ttsEnabled);
+  const ttsEngine = useVoiceStore(s => s.ttsEngine);
+  const sttProvider = useVoiceStore(s => s.sttProvider);
+  const localSttModel = useVoiceStore(s => s.localSttModel);
   const voicePack = useVoiceStore(s => s.voicePack);
   const voiceRate = useVoiceStore(s => s.voiceRate);
   const setVoiceState = useVoiceStore(s => s.setState);
   const setAudioLevel = useVoiceStore(s => s.setAudioLevel);
   const setWakeWordEnabled = useVoiceStore(s => s.setWakeWordEnabled);
   const setTtsEnabled = useVoiceStore(s => s.setTtsEnabled);
+  const setTtsEngine = useVoiceStore(s => s.setTtsEngine);
+  const setSttProvider = useVoiceStore(s => s.setSttProvider);
+  const setLocalSttModel = useVoiceStore(s => s.setLocalSttModel);
   const setVoicePack = useVoiceStore(s => s.setVoicePack);
   const setVoiceRate = useVoiceStore(s => s.setVoiceRate);
 
@@ -136,7 +162,7 @@ export const ChatAgentsScreen: React.FC<ChatAgentsScreenProps> = ({
       if (!clean) return;
       const vs = useVoiceStore.getState();
       if (Platform.OS === 'android' || Platform.OS === 'web') {
-        speakSpokenResponse(clean, vs.voicePack, vs.voiceRate);
+        speakSpokenResponse(clean, vs.voicePack, vs.voiceRate, vs.ttsEngine);
       } else {
         wsClient.send('SYNTHESIZE_AND_PLAY', {text: clean});
       }
@@ -220,6 +246,7 @@ export const ChatAgentsScreen: React.FC<ChatAgentsScreenProps> = ({
             qc.invalidateQueries({queryKey: ['life']});
           }
         },
+        fromVoice ? 'voice' : 'chat',
       );
     },
     [
@@ -243,18 +270,21 @@ export const ChatAgentsScreen: React.FC<ChatAgentsScreenProps> = ({
       onRms: lvl => setAudioLevel(lvl),
       onPartial: txt => setPartialSpeech(txt),
       onResult: txt => {
+        useVoiceStore.getState().setManualMicActive(false);
         setPartialSpeech('');
         setAudioLevel(0);
         setVoiceState('processing');
         sendMessageText(txt, true);
       },
       onEnd: () => {
+        useVoiceStore.getState().setManualMicActive(false);
         setAudioLevel(0);
         if (useVoiceStore.getState().state === 'listening') {
           setVoiceState('idle');
         }
       },
       onError: msg => {
+        useVoiceStore.getState().setManualMicActive(false);
         setPartialSpeech('');
         setAudioLevel(0);
         setVoiceState('idle');
@@ -327,13 +357,16 @@ export const ChatAgentsScreen: React.FC<ChatAgentsScreenProps> = ({
     setVoiceError(null);
     if (Platform.OS === 'android' || Platform.OS === 'web') {
       if (voiceState === 'listening') {
+        useVoiceStore.getState().setManualMicActive(false);
         await stopPhoneListening();
         setVoiceState('idle');
       } else {
         stopSpeaking();
+        useVoiceStore.getState().setManualMicActive(true);
         try {
           await startPhoneListening(sttMode, isConnected, 'en-US');
         } catch (err: any) {
+          useVoiceStore.getState().setManualMicActive(false);
           setVoiceError(err?.message || 'Microphone unavailable');
         }
       }
@@ -396,6 +429,29 @@ export const ChatAgentsScreen: React.FC<ChatAgentsScreenProps> = ({
     setVoiceRate(nextRate);
     try {
       await api.updateVoiceSettings(voicePack, nextRate);
+    } catch {}
+  };
+
+  const handleSelectTtsEngine = async (nextEngine: 'device' | 'neural') => {
+    setTtsEngine(nextEngine);
+    try {
+      await api.updateVoiceSettings(voicePack, voiceRate, {tts_engine: nextEngine});
+    } catch {}
+  };
+
+  const handleSelectSttProvider = async (nextProvider: 'auto' | 'groq' | 'local') => {
+    setSttProvider(nextProvider);
+    try {
+      await api.updateVoiceSettings(voicePack, voiceRate, {stt_provider: nextProvider});
+    } catch {}
+  };
+
+  const handleSelectLocalSttModel = async (
+    nextModel: 'tiny.en' | 'base.en' | 'small.en',
+  ) => {
+    setLocalSttModel(nextModel);
+    try {
+      await api.updateVoiceSettings(voicePack, voiceRate, {local_stt_model: nextModel});
     } catch {}
   };
 
@@ -647,6 +703,80 @@ export const ChatAgentsScreen: React.FC<ChatAgentsScreenProps> = ({
               showsHorizontalScrollIndicator={false}
               contentContainerStyle={styles.modelStripContent}>
               <Pressable
+                onPress={() => handleSelectTtsEngine('device')}
+                style={[
+                  styles.modelChip,
+                  ttsEngine === 'device' && styles.modelChipSelected,
+                ]}>
+                <Text
+                  style={[
+                    styles.modelChipText,
+                    ttsEngine === 'device' && {color: Colors.teal},
+                  ]}>
+                  TTS: Fast Device
+                </Text>
+              </Pressable>
+              <Pressable
+                onPress={() => handleSelectTtsEngine('neural')}
+                style={[
+                  styles.modelChip,
+                  ttsEngine === 'neural' && styles.modelChipSelected,
+                ]}>
+                <Text
+                  style={[
+                    styles.modelChipText,
+                    ttsEngine === 'neural' && {color: Colors.teal},
+                  ]}>
+                  TTS: Neural
+                </Text>
+              </Pressable>
+              <Pressable
+                onPress={() => handleSelectSttProvider('auto')}
+                style={[
+                  styles.modelChip,
+                  sttProvider === 'auto' && styles.modelChipSelected,
+                ]}>
+                <Text
+                  style={[
+                    styles.modelChipText,
+                    sttProvider === 'auto' && {color: Colors.teal},
+                  ]}>
+                  STT: Auto (Groq)
+                </Text>
+              </Pressable>
+              <Pressable
+                onPress={() => handleSelectSttProvider('local')}
+                style={[
+                  styles.modelChip,
+                  sttProvider === 'local' && styles.modelChipSelected,
+                ]}>
+                <Text
+                  style={[
+                    styles.modelChipText,
+                    sttProvider === 'local' && {color: Colors.teal},
+                  ]}>
+                  STT: Local
+                </Text>
+              </Pressable>
+              {sttProvider === 'local' &&
+                (['tiny.en', 'base.en', 'small.en'] as const).map(m => (
+                  <Pressable
+                    key={m}
+                    onPress={() => handleSelectLocalSttModel(m)}
+                    style={[
+                      styles.modelChip,
+                      localSttModel === m && styles.modelChipSelected,
+                    ]}>
+                    <Text
+                      style={[
+                        styles.modelChipText,
+                        localSttModel === m && {color: Colors.teal},
+                      ]}>
+                      {m}
+                    </Text>
+                  </Pressable>
+                ))}
+              <Pressable
                 onPress={() => setSttMode('whisper')}
                 style={[
                   styles.modelChip,
@@ -657,7 +787,7 @@ export const ChatAgentsScreen: React.FC<ChatAgentsScreenProps> = ({
                     styles.modelChipText,
                     sttMode === 'whisper' && {color: Colors.teal},
                   ]}>
-                  STT: Whisper AI
+                  Mic: Cloud/Whisper
                 </Text>
               </Pressable>
               <Pressable
@@ -671,7 +801,7 @@ export const ChatAgentsScreen: React.FC<ChatAgentsScreenProps> = ({
                     styles.modelChipText,
                     sttMode === 'device' && {color: Colors.teal},
                   ]}>
-                  STT: Device
+                  Mic: Device
                 </Text>
               </Pressable>
               {[0.85, 1.0, 1.15, 1.25].map(rate => (
@@ -834,6 +964,15 @@ export const ChatAgentsScreen: React.FC<ChatAgentsScreenProps> = ({
                     ) : (
                       <MarkdownText text={item.content} style={styles.msgText} />
                     )}
+                    {formatMessageDateTime(item.timestamp) ? (
+                      <Text
+                        style={[
+                          styles.msgTimestamp,
+                          isUser ? styles.msgTimestampUser : styles.msgTimestampAssistant,
+                        ]}>
+                        {formatMessageDateTime(item.timestamp)}
+                      </Text>
+                    ) : null}
                   </GlassCard>
                 </View>
               );
@@ -1287,6 +1426,18 @@ const styles = StyleSheet.create({
     fontSize: 14,
     color: Colors.textPrimary,
     lineHeight: 21,
+  },
+  msgTimestamp: {
+    fontSize: 9.5,
+    color: Colors.textDim,
+    marginTop: 4,
+    letterSpacing: 0.2,
+  },
+  msgTimestampUser: {
+    textAlign: 'right',
+  },
+  msgTimestampAssistant: {
+    textAlign: 'left',
   },
   composerRow: {
     flexDirection: 'row',

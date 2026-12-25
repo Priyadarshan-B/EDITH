@@ -22,7 +22,7 @@ import {
   NavSection,
   PendingActionItem,
 } from './types';
-import {hydrateStorage} from './storage/kv';
+import {hydrateStorage, kvGet, kvSet} from './storage/kv';
 import {autoProbeApiBase} from './api/config';
 import {api} from './api/client';
 import {wsClient} from './api/ws';
@@ -31,7 +31,20 @@ import {useSystemStore} from './stores/systemStore';
 import {useVoiceStore} from './stores/voiceStore';
 import {useChatStore} from './stores/chatStore';
 import {useTraceStore} from './stores/traceStore';
-import {speakSpokenResponse} from './utils/voiceBridge';
+import {
+  hasNotificationPermission,
+  requestNotificationPermission,
+  showNativeNotification,
+} from './utils/nativeNotify';
+import {PermissionPromptModal} from './components/modals/PermissionPromptModal';
+import {
+  ensureMicPermission,
+  speakSpokenResponse,
+  startContinuousWakeListening,
+  startsWithWakePhrase,
+  stopContinuousWakeListening,
+  subscribeVoiceEvents,
+} from './utils/voiceBridge';
 
 import {TopNavBar} from './components/layout/TopNavBar';
 import {BottomTabBar} from './components/layout/BottomTabBar';
@@ -87,6 +100,7 @@ const AppShell: React.FC = () => {
   const [inspectorOpenMobile, setInspectorOpenMobile] = useState(false);
   const [serverModalOpen, setServerModalOpen] = useState(false);
   const [profileModalOpen, setProfileModalOpen] = useState(false);
+  const [notifPromptOpen, setNotifPromptOpen] = useState(false);
   const [memoryExportOpen, setMemoryExportOpen] = useState(false);
   const [pendingAction, setPendingAction] = useState<PendingActionItem | null>(
     null,
@@ -96,6 +110,7 @@ const AppShell: React.FC = () => {
 
   const isConnected = useSystemStore(s => s.isConnected);
   const operatorName = useSystemStore(s => s.operatorName);
+  const wakeWordEnabled = useVoiceStore(s => s.wakeWordEnabled);
   const setConnected = useSystemStore(s => s.setConnected);
   const updateTelemetry = useSystemStore(s => s.updateTelemetry);
   const setHardwareInfo = useSystemStore(s => s.setHardwareInfo);
@@ -172,7 +187,7 @@ const AppShell: React.FC = () => {
     const vs = useVoiceStore.getState();
     if (vs.ttsEnabled) {
       if (Platform.OS === 'android' || Platform.OS === 'web') {
-        speakSpokenResponse(greeting, vs.voicePack, vs.voiceRate);
+        speakSpokenResponse(greeting, vs.voicePack, vs.voiceRate, vs.ttsEngine);
       } else {
         wsClient.send('SYNTHESIZE_AND_PLAY', {text: greeting});
       }
@@ -183,7 +198,9 @@ const AppShell: React.FC = () => {
     try {
       const foundUrl = await autoProbeApiBase();
       if (!foundUrl) {
-        setConnected(false);
+        // A single probe blip (backend event-loop stall, slow TTS, etc.) must
+        // not flip us offline while the WebSocket is still alive and ticking.
+        setConnected(wsClient.isOpen());
         return;
       }
       const health = await api.checkHealth();
@@ -209,7 +226,8 @@ const AppShell: React.FC = () => {
         .catch(() => {});
       triggerStartupGreeting();
     } catch {
-      setConnected(false);
+      // Same consensus rule as above: trust a live socket over a failed probe.
+      setConnected(wsClient.isOpen());
     }
   }, [
     setHardwareInfo,
@@ -234,6 +252,15 @@ const AppShell: React.FC = () => {
     // Auto-enter app smoothly after 2.2s on startup even if backend is offline
     const bootFallback = setTimeout(() => {
       setIsBooting(false);
+      if (kvGet('edith_notif_prompted') !== 'true') {
+        hasNotificationPermission()
+          .then(granted => {
+            if (!granted && mounted) {
+              setNotifPromptOpen(true);
+            }
+          })
+          .catch(() => {});
+      }
     }, 2200);
 
     const bootProbeTimer = setInterval(() => {
@@ -296,6 +323,7 @@ const AppShell: React.FC = () => {
       wsClient.on('NOTIFICATION', payload => {
         if (!payload?.id) return;
         useNotifyStore.getState().push(payload as LifeNotification);
+        showNativeNotification(payload.title, payload.body, payload.level);
         queryClient.invalidateQueries({queryKey: ['life']});
         if (Platform.OS !== 'web') {
           // Sentry alerts get a long buzz pattern; everything else a short tap.
@@ -341,7 +369,7 @@ const AppShell: React.FC = () => {
             const vs = useVoiceStore.getState();
             if (vs.ttsEnabled && spokenText) {
               if (Platform.OS === 'android' || Platform.OS === 'web') {
-                speakSpokenResponse(spokenText, vs.voicePack, vs.voiceRate);
+                speakSpokenResponse(spokenText, vs.voicePack, vs.voiceRate, vs.ttsEngine);
               } else {
                 wsClient.send('SYNTHESIZE_AND_PLAY', {text: spokenText});
               }
@@ -365,6 +393,7 @@ const AppShell: React.FC = () => {
               queryClient.invalidateQueries({queryKey: ['life']});
             }
           },
+          'voice',
         );
       }),
     ];
@@ -392,6 +421,130 @@ const AppShell: React.FC = () => {
     appendStreamToken,
     finishStreaming,
     hydratePreferences,
+  ]);
+
+  // Silent continuous AudioRecord wake-word listening on Android (zero beeps, adaptive noise gate)
+  useEffect(() => {
+    if (Platform.OS !== 'android' || !hydrated || isBooting || !wakeWordEnabled || !isConnected) {
+      if (Platform.OS === 'android' && hydrated && !wakeWordEnabled) {
+        stopContinuousWakeListening().catch(() => {});
+      }
+      return;
+    }
+    let active = true;
+    let followUpUntil = 0;
+
+    const unsub = subscribeVoiceEvents({
+      onWakeTranscript: txt => {
+        if (!active) return;
+        const vs = useVoiceStore.getState();
+        const chat = useChatStore.getState();
+        if (vs.manualMicActive || !vs.wakeWordEnabled || chat.isStreaming) return;
+
+        const clean = txt.trim();
+        if (!clean) return;
+
+        const wakeHit = startsWithWakePhrase(clean);
+        const inFollowUp = Date.now() < followUpUntil;
+        if (!wakeHit && !inFollowUp) {
+          return;
+        }
+
+        followUpUntil = 0;
+        const stripped = clean
+          .replace(/^(um |uh |so |oh )?((hey|hi|hello|ok|okay|yo)[,!.]?\s+)?(edith|bulbasaur)[,!.\s]*/i, '')
+          .trim();
+
+        if (!stripped && wakeHit) {
+          followUpUntil = Date.now() + 10_000;
+          if (vs.ttsEnabled) {
+            speakSpokenResponse('Yes, Boss?', vs.voicePack, vs.voiceRate, vs.ttsEngine);
+          }
+          return;
+        }
+
+        const promptToSend = stripped || clean;
+        setActiveSection('agents');
+        setLastTranscript(promptToSend);
+        setState('processing');
+        addMessage({role: 'user', content: promptToSend});
+        addMessage({
+          role: 'assistant',
+          content: '',
+          modelUsed: chat.activeModel,
+          isStreaming: true,
+        });
+        api.streamChat(
+          [{role: 'user', content: promptToSend}],
+          chat.activeConversationId,
+          convId => {
+            if (convId && !useChatStore.getState().activeConversationId) {
+              setActiveConversationId(convId);
+            }
+          },
+          token => appendStreamToken(token),
+          (_convId, spokenText) => {
+            finishStreaming();
+            setState('idle');
+            followUpUntil = Date.now() + 10_000;
+            queryClient.invalidateQueries({queryKey: queryKeys.conversations});
+            const cur = useVoiceStore.getState();
+            if (cur.ttsEnabled && spokenText) {
+              speakSpokenResponse(spokenText, cur.voicePack, cur.voiceRate, cur.ttsEngine);
+            }
+          },
+          err => {
+            const c = useChatStore.getState();
+            const last = c.messages[c.messages.length - 1];
+            appendStreamToken(last?.content ? `\n\n${err}` : err);
+            finishStreaming();
+            setState('idle');
+          },
+          route => {
+            useChatStore.getState().setLastAssistantRoute(route);
+            useSystemStore.getState().setLastRoute(route);
+          },
+          ev => {
+            if (ev.type === 'status' && ev.text) {
+              useChatStore.getState().setStatusText(ev.text);
+            } else if (ev.type === 'life') {
+              queryClient.invalidateQueries({queryKey: ['life']});
+            }
+          },
+          'voice',
+        );
+      },
+      onSpeakDone: () => {
+        if (active && useVoiceStore.getState().wakeWordEnabled) {
+          followUpUntil = Date.now() + 10_000;
+        }
+      },
+    });
+
+    ensureMicPermission()
+      .then(ok => {
+        if (ok && active) {
+          startContinuousWakeListening(true).catch(() => {});
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      active = false;
+      unsub();
+      stopContinuousWakeListening().catch(() => {});
+    };
+  }, [
+    hydrated,
+    isBooting,
+    wakeWordEnabled,
+    isConnected,
+    addMessage,
+    appendStreamToken,
+    finishStreaming,
+    setActiveConversationId,
+    setLastTranscript,
+    setState,
   ]);
 
   if (!hydrated) {
@@ -568,6 +721,20 @@ const AppShell: React.FC = () => {
           onSaved={probeBackend}
         />
       )}
+
+      <PermissionPromptModal
+        visible={notifPromptOpen}
+        kind="notifications"
+        onDismiss={() => {
+          kvSet('edith_notif_prompted', 'true');
+          setNotifPromptOpen(false);
+        }}
+        onAllow={() => {
+          kvSet('edith_notif_prompted', 'true');
+          setNotifPromptOpen(false);
+          requestNotificationPermission().catch(() => {});
+        }}
+      />
     </SafeAreaView>
   );
 };

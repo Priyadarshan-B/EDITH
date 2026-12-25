@@ -6,12 +6,13 @@ reasoning timeline, and memory snapshot for the React Native Desktop/Mobile UI.
 
 from __future__ import annotations
 import time
-from datetime import datetime, timedelta
+from datetime import timedelta
 from typing import Any, Dict, List
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy import select, func, case, desc
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from edith.core.timeutils import utc_now_naive
 from edith.memory.database import get_db_session
 from edith.memory.models import (
     Message,
@@ -47,7 +48,7 @@ async def get_dashboard_overview(
     usage time-series, subsystem metrics table, reasoning trace, and memory snapshot.
     """
     t0 = time.perf_counter()
-    now = datetime.utcnow()
+    now = utc_now_naive()
 
     if time_range == "today":
         since = now - timedelta(hours=24)
@@ -103,10 +104,34 @@ async def get_dashboard_overview(
     success_rate = max(0, min(100, round(100 - error_rate, 1)))
 
     # 4. Usage stepped series (fetch timestamps + tokens since window)
-    recent_msgs_q = select(Message.created_at, Message.tokens_used).where(
+    recent_msgs_q = select(Message.created_at, Message.tokens_used, Message.model_used).where(
         Message.created_at >= since
     )
     recent_msgs = (await db.execute(recent_msgs_q)).all()
+
+    today_cutoff = now - timedelta(hours=24)
+    today_msgs_q = select(
+        func.count(Message.id).label("cnt"),
+        func.coalesce(func.sum(Message.tokens_used), 0).label("tok"),
+    ).where(Message.created_at >= today_cutoff)
+    today_row = (await db.execute(today_msgs_q)).one()
+    tokens_today = int(today_row.tok or 0)
+    messages_today = int(today_row.cnt or 0)
+
+    local_messages = 0
+    cloud_messages = 0
+    tokens_local = 0
+    tokens_cloud = 0
+    for m in recent_msgs:
+        model_l = (m.model_used or "").lower()
+        tok = int(m.tokens_used or 0)
+        if any(k in model_l for k in ("gemini", "groq", "gpt", "claude", "openai/")):
+            cloud_messages += 1
+            tokens_cloud += tok
+        else:
+            local_messages += 1
+            tokens_local += tok
+    avg_tokens_per_msg = round(tokens_total / msg_count) if msg_count else 0
 
     buckets: List[Dict[str, Any]] = []
     for i in range(bucket_count):
@@ -219,6 +244,13 @@ async def get_dashboard_overview(
         "usage": {
             "series": buckets,
             "tokens_total": tokens_total,
+            "tokens_today": tokens_today,
+            "messages_today": messages_today,
+            "tokens_local": tokens_local,
+            "tokens_cloud": tokens_cloud,
+            "local_messages": local_messages,
+            "cloud_messages": cloud_messages,
+            "avg_tokens_per_msg": avg_tokens_per_msg,
             "tokens_delta": f"+{min(99, max(0, msg_count))}",
             "tasks_total": total_tasks,
             "tasks_completed": completed_tasks,

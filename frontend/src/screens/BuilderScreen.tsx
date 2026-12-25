@@ -21,6 +21,7 @@ import {
   Play,
   Plug,
   Plus,
+  Radar,
   Trash2,
   Zap,
   Rocket,
@@ -37,6 +38,7 @@ import {VirtualMousePad} from '../components/builders/VirtualMousePad';
 import {RoutinesPanel} from '../components/builders/RoutinesPanel';
 import {ModesPanel} from '../components/builders/ModesPanel';
 import {DesktopToolsPanel} from '../components/builders/DesktopToolsPanel';
+import {TriggersPanel} from '../components/builders/TriggersPanel';
 import {useResponsiveLayout} from '../theme/styles';
 
 interface BuilderScreenProps {
@@ -233,6 +235,7 @@ export const BuilderScreen: React.FC<BuilderScreenProps> = ({
     {key: 'modes', label: 'Modes', icon: Rocket},
     {key: 'desktop', label: 'Desktop', icon: MonitorSmartphone},
     {key: 'routines', label: 'Routines', icon: Zap},
+    {key: 'triggers', label: 'Triggers', icon: Radar},
     {key: 'workspaces', label: 'Projects', icon: FolderGit2},
     {key: 'productivity', label: 'Tasks', icon: CheckSquare},
     {key: 'mcp', label: 'MCP Hub', icon: Plug},
@@ -285,6 +288,7 @@ export const BuilderScreen: React.FC<BuilderScreenProps> = ({
         {subTab === 'modes' && <ModesPanel />}
         {subTab === 'desktop' && <DesktopToolsPanel />}
         {subTab === 'routines' && <RoutinesPanel />}
+        {subTab === 'triggers' && <TriggersPanel />}
 
         {subTab === 'workspaces' && (
           <View style={styles.sectionGap}>

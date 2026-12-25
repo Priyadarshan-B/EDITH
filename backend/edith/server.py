@@ -44,6 +44,16 @@ import time
 for _noisy in ("websockets", "websockets.server", "websockets.protocol", "sqlalchemy.engine"):
     logging.getLogger(_noisy).setLevel(logging.WARNING)
 
+# Windows consoles/terminals may default to a legacy code page (e.g. cp1252).
+# Reconfigure the std streams to UTF-8 so log records containing Unicode —
+# email subjects with non-breaking spaces, emojis, etc. — are never dropped
+# with a UnicodeEncodeError traceback.
+for _stream in (sys.stdout, sys.stderr):
+    try:
+        _stream.reconfigure(encoding="utf-8", errors="replace")
+    except (AttributeError, ValueError):
+        pass  # e.g. pytest capture streams without reconfigure()
+
 # Configure Loguru logger (clean stdout + boot log + SQLite system_logs sink)
 BOOT_LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
 logger.remove()
@@ -57,6 +67,7 @@ logger.add(
     str(BOOT_LOG_PATH),
     format="{time:HH:mm:ss} | {level:<7} | {name} - {message}",
     level="INFO",
+    encoding="utf-8",
     enqueue=True,
 )
 logger.add(
@@ -83,6 +94,8 @@ async def lifespan(app: FastAPI):
         await edith_scheduler.load_pending_from_db()
         from edith.automation.routines import routine_manager
         routine_manager.sync_schedules()
+        from edith.automation.triggers import trigger_manager
+        trigger_manager.start()
     except Exception as e:
         logger.warning(f"Scheduler initialization notice: {e}")
 
@@ -96,11 +109,20 @@ async def lifespan(app: FastAPI):
     set_backend_ready(True)
     logger.info("EDITH AI Core Backend startup complete.")
 
-    # Auto-select best installed local Ollama model for system hardware & initialize MCP servers
+    # Auto-start Ollama (if installed & stopped), select best local model, & initialize MCP servers
     import asyncio
     from edith.providers.manager import model_manager
+    from edith.providers.ollama import ensure_ollama_running
     from edith.mcp.manager import mcp_manager
-    asyncio.create_task(model_manager.auto_select_local_model())
+
+    async def _boot_local_engine() -> None:
+        try:
+            await ensure_ollama_running(base_url=settings.models.local.ollama_base_url)
+        except Exception as e:
+            logger.debug(f"Ollama auto-start notice: {e}")
+        await model_manager.auto_select_local_model()
+
+    asyncio.create_task(_boot_local_engine())
     asyncio.create_task(mcp_manager.initialize_enabled_servers())
 
     yield
@@ -113,6 +135,11 @@ async def lifespan(app: FastAPI):
         logger.debug(f"Background stop notice: {e}")
     virtual_mouse.stop()
     edith_scheduler.shutdown()
+    try:
+        from edith.automation.triggers import trigger_manager
+        trigger_manager.stop()
+    except Exception as e:
+        logger.debug(f"Trigger engine stop notice: {e}")
 
 
 def create_app() -> FastAPI:

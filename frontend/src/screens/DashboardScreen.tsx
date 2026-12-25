@@ -311,6 +311,33 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({onNavigate}) =>
 
             <View
               style={[
+                styles.tokenStrip,
+                isMobile && {gap: 10},
+              ]}>
+              <View style={styles.tokenChip}>
+                <Text style={styles.tokenChipLabel}>Tokens today</Text>
+                <Text style={styles.tokenChipValue}>
+                  {(overview?.usage?.tokens_today ?? 0).toLocaleString()} •{' '}
+                  {overview?.usage?.messages_today ?? 0} msgs
+                </Text>
+              </View>
+              <View style={styles.tokenChip}>
+                <Text style={styles.tokenChipLabel}>Avg / msg</Text>
+                <Text style={styles.tokenChipValue}>
+                  {overview?.usage?.avg_tokens_per_msg ?? 0} tok
+                </Text>
+              </View>
+              <View style={styles.tokenChip}>
+                <Text style={styles.tokenChipLabel}>Routing split</Text>
+                <Text style={styles.tokenChipValue}>
+                  {overview?.usage?.local_messages ?? 0} local •{' '}
+                  {overview?.usage?.cloud_messages ?? 0} cloud
+                </Text>
+              </View>
+            </View>
+
+            <View
+              style={[
                 styles.descLiveRow,
                 isMobile && {flexDirection: 'column', alignItems: 'flex-start'},
               ]}>
@@ -814,6 +841,32 @@ const styles = StyleSheet.create({
     fontSize: 11,
     color: Colors.textPrimary,
     fontWeight: '600',
+  },
+  tokenStrip: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 12,
+    paddingTop: 4,
+  },
+  tokenChip: {
+    backgroundColor: Colors.bgElevated,
+    borderWidth: 1,
+    borderColor: Colors.borderSubtle,
+    borderRadius: Radii.sm,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    gap: 2,
+  },
+  tokenChipLabel: {
+    fontSize: 10,
+    color: Colors.textMuted,
+    textTransform: 'uppercase',
+    letterSpacing: 0.5,
+  },
+  tokenChipValue: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: Colors.textPrimary,
   },
   descLiveRow: {
     flexDirection: 'row',

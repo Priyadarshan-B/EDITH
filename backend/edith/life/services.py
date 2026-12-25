@@ -14,6 +14,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from loguru import logger
 from sqlalchemy import and_, func, or_, select
 
+from edith.core.timeutils import utc_now_naive
 from edith.life import parser as P
 from edith.life.models import (
     AppUsage,
@@ -824,7 +825,7 @@ async def create_task_with_reminder(title: str, when: Optional[datetime], priori
 
 
 async def list_tasks(status: str = "pending", limit: int = 50) -> List[Dict[str, Any]]:
-    now = datetime.utcnow()
+    now = utc_now_naive()
     async with get_async_session() as s:
         stmt = select(Task)
         if status == "pending":
@@ -855,10 +856,43 @@ async def complete_task(task_id: str) -> Optional[Dict[str, Any]]:
         if not t:
             return None
         t.status = "completed"
-        t.completed_at = datetime.utcnow()
+        t.completed_at = utc_now_naive()
         rems = (await s.execute(select(Reminder).where(Reminder.task_id == task_id, Reminder.is_acknowledged == False))).scalars().all()  # noqa: E712
         for r in rems:
             r.is_acknowledged = True
+        await s.commit()
+        await s.refresh(t)
+        return task_dict(t)
+
+
+async def update_task(
+    task_id: str,
+    title: Optional[str] = None,
+    priority: Optional[str] = None,
+    status: Optional[str] = None,
+    due_date: Optional[datetime] = None,
+    clear_due: bool = False,
+) -> Optional[Dict[str, Any]]:
+    """Update a task's title, priority, status, or due date."""
+    from edith.life.task_polish import polish_task_title
+
+    async with get_async_session() as s:
+        t = await s.get(Task, task_id)
+        if not t:
+            return None
+        if title is not None:
+            cleaned = polish_task_title(title)
+            if cleaned:
+                t.title = cleaned
+        if priority is not None and priority.lower() in ("low", "medium", "high", "critical"):
+            t.priority = priority.lower()
+        if status is not None and status.lower() in ("pending", "in_progress", "completed", "cancelled"):
+            t.status = status.lower()
+            t.completed_at = utc_now_naive() if t.status == "completed" else None
+        if clear_due:
+            t.due_date = None
+        elif due_date is not None:
+            t.due_date = local_to_utc(due_date)
         await s.commit()
         await s.refresh(t)
         return task_dict(t)
@@ -954,7 +988,7 @@ async def activity_timeline(day: Optional[datetime] = None, limit: int = 60) -> 
         for f in focus:
             items.append({"at": f.started_at.isoformat(), "type": "focus", "kind": f.status,
                           "title": f"Focus: {f.label} ({f.planned_minutes} min, {f.status})", "id": f.id})
-        utc_offset = datetime.now() - datetime.utcnow()
+        utc_offset = datetime.now() - utc_now_naive()
         done = (await s.execute(select(Task).where(Task.completed_at != None,  # noqa: E711
                                                    Task.completed_at >= day - utc_offset,
                                                    Task.completed_at < end - utc_offset))).scalars().all()
@@ -976,7 +1010,7 @@ async def build_summary(period: str = "today") -> Dict[str, Any]:
     prod = await productive_hours(period, now)
     journal = await list_journal(start, end, limit=100)
     async with get_async_session() as s:
-        utc_offset = datetime.now() - datetime.utcnow()
+        utc_offset = datetime.now() - utc_now_naive()
         done = (await s.execute(select(func.count()).select_from(Task).where(
             Task.completed_at >= start - utc_offset, Task.completed_at < end - utc_offset))).scalar()
     achievements = [j["text"] for j in journal if j["category"] == "achievement"]

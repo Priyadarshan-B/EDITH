@@ -58,28 +58,40 @@ class RouteDecision:
 # Query classification
 # --------------------------------------------------------------------------- #
 
-_PRIVATE_OR_DESKTOP = (
-    "open ", "launch ", "start ", "close ", "kill ", "file", "folder", "directory",
-    "workspace", "terminal", "command", "process", "window", "cpu", "ram", "memory",
-    "disk", "battery", "diagnostic", "virtual mouse", "camera mouse", "my task", "tasks",
-    "reminder", "remind me", "my name", "my preference", "password", "private",
-    "secret", "screenshot", "clipboard", "volume", "brightness", "shutdown", "restart",
-    "lock ", "my pc", "my computer", "my laptop", "this pc", "offline",
+_PRIVATE_OR_DESKTOP_RE = re.compile(
+    r"\b("
+    r"open|launch|start|close|kill|shutdown|restart|reboot|lock|"
+    r"workspace|terminal|command|process|processes|active window|current window|foreground window|"
+    r"cpu|ram|memory|disk|battery|diagnostic|pc status|system status|"
+    r"virtual mouse|camera mouse|my tasks?|list tasks?|tasks?|reminders?|remind me|"
+    r"my name|my preference|password|private|secret|screenshot|clipboard|volume|brightness|"
+    r"my pc|my computer|my laptop|this pc|offline|"
+    r"local file|read file|delete file|search files?|directory tree|folder tree|file path"
+    r")\b",
+    re.IGNORECASE,
 )
 
-_ONLINE_HINTS = (
-    "news", "headline", "latest", "today", "tonight", "this week", "right now",
-    "currently", "current ", "weather", "forecast", "stock", "share price", "price of",
-    "crypto", "bitcoin", "exchange rate", "score", "match", "who won", "election",
-    "release date", "search the web", "search online", "google", "look up", "online",
-    "trending", "2025", "2026", "2027",
+# Cloud / web / connected-account requests that need fresh data or stronger tool/reasoning models.
+_ONLINE_HINTS_RE = re.compile(
+    r"\b("
+    r"news|headline|headlines|latest|today'?s?|tonight|this week|right now|currently|current|"
+    r"weather|forecast|stock|stocks|share price|price of|crypto|bitcoin|exchange rate|"
+    r"score|match|who won|election|release date|search the web|search online|web search|"
+    r"google|look up|lookup|online|trending|2025|2026|2027|"
+    r"gmail|e-?mails?|inbox|unread|mail|mails|newsletter|"
+    r"calendar|meeting|meetings|appointment|appointments|events?|schedule|agenda|freebusy|"
+    r"github|repo|repos|repository|repositories|pull requests?|prs?|commits?|issues?|branch|branches"
+    r")\b",
+    re.IGNORECASE,
 )
 
-_HEAVY_HINTS = (
-    "write a", "write me", "generate", "build ", "create a", "code", "function",
-    "script", "program", "debug", "refactor", "algorithm", "explain in detail",
-    "step by step", "compare", "analyse", "analyze", "essay", "report", "plan for",
-    "translate", "summarize this", "summarise this", "research", "proof", "calculate",
+_HEAVY_HINTS_RE = re.compile(
+    r"\b("
+    r"write a|write me|generate|build|create a|code|function|script|program|debug|refactor|"
+    r"algorithm|in detail|step by step|compare|analyse|analyze|essay|report|"
+    r"plan for|translate|summarize|summarise|research|proof|calculate"
+    r")\b",
+    re.IGNORECASE,
 )
 
 _SMALL_TALK = re.compile(
@@ -96,11 +108,13 @@ def classify_query(prompt: str) -> Tuple[str, str]:
         return "offline", "empty prompt"
     if _SMALL_TALK.match(low) and len(low.split()) <= 6:
         return "offline", "quick chat stays on the local model"
-    if any(k in low for k in _PRIVATE_OR_DESKTOP):
+    # Cloud accounts (Gmail, Calendar, GitHub) and live web/news MUST route online even if
+    # words like "open", "start", "file", or "unread" appear in the sentence.
+    if _ONLINE_HINTS_RE.search(low):
+        return "online", "needs live / connected-account data (cloud model)"
+    if _PRIVATE_OR_DESKTOP_RE.search(low):
         return "offline", "personal / desktop request kept private on this PC"
-    if any(k in low for k in _ONLINE_HINTS):
-        return "online", "needs fresh, real-world information"
-    if any(k in low for k in _HEAVY_HINTS) or len(low.split()) >= 40:
+    if _HEAVY_HINTS_RE.search(low) or len(low.split()) >= 40:
         return "online", "complex task: using the stronger cloud model"
     return "offline", "general question answered locally"
 
@@ -330,7 +344,11 @@ class ModelManager:
 
     # ---- routing -----------------------------------------------------------
 
-    async def plan_route(self, prompt: str) -> List[Tuple[BaseLLMProvider, RouteDecision]]:
+    async def plan_route(
+        self,
+        prompt: str,
+        prefer: Optional[str] = None,
+    ) -> List[Tuple[BaseLLMProvider, RouteDecision]]:
         """Ordered list of (provider, decision) to try for this prompt."""
         local_model = await self.resolve_local_model()
         online = await internet_available()
@@ -363,6 +381,13 @@ class ModelManager:
             preferred, reason = "offline", "offline mode is on"
         elif self.routing_mode == "online":
             preferred, reason = "online", "online mode is on"
+        elif prefer in ("online", "offline"):
+            preferred = prefer
+            reason = (
+                "cloud reasoning / tool task"
+                if prefer == "online"
+                else "kept local for speed and privacy"
+            )
         else:
             preferred, reason = classify_query(prompt)
 
@@ -392,6 +417,7 @@ class ModelManager:
         messages: List[Dict[str, str]],
         temperature: float = 0.7,
         max_tokens: Optional[int] = None,
+        prefer: Optional[str] = None,
     ) -> AsyncGenerator[Dict[str, Any], None]:
         """
         Yields events:
@@ -401,7 +427,11 @@ class ModelManager:
         Never raises: if nothing can answer, yields a gentle message as tokens.
         """
         prompt = next((m.get("content", "") for m in reversed(messages) if m.get("role") == "user"), "")
-        plan = await self.plan_route(prompt)
+        plan = (
+            await self.plan_route(prompt, prefer=prefer)
+            if prefer is not None
+            else await self.plan_route(prompt)
+        )
 
         for prov, decision in plan:
             emitted = False
@@ -434,9 +464,10 @@ class ModelManager:
         messages: List[Dict[str, str]],
         temperature: float = 0.7,
         max_tokens: Optional[int] = None,
+        prefer: Optional[str] = None,
     ) -> AsyncGenerator[str, None]:
         """Token-only wrapper around stream_routed (kept for older callers)."""
-        async for ev in self.stream_routed(messages, temperature=temperature, max_tokens=max_tokens):
+        async for ev in self.stream_routed(messages, temperature=temperature, max_tokens=max_tokens, prefer=prefer):
             if ev["type"] == "token":
                 yield ev["content"]
 
@@ -446,11 +477,12 @@ class ModelManager:
         temperature: float = 0.2,
         max_tokens: int = 600,
         soft_fallback: bool = False,
+        prefer: Optional[str] = None,
     ) -> str:
         """Full completion. Raises RuntimeError when nothing can answer, unless soft_fallback=True."""
         chunks: List[str] = []
         unavailable = False
-        async for ev in self.stream_routed(messages, temperature=temperature, max_tokens=max_tokens):
+        async for ev in self.stream_routed(messages, temperature=temperature, max_tokens=max_tokens, prefer=prefer):
             if ev["type"] == "route" and ev.get("mode") == "unavailable":
                 unavailable = True
             elif ev["type"] == "token":

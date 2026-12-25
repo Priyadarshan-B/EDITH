@@ -82,10 +82,9 @@
       "category": "developer",
       "description": "Inspect schemas and query local SQLite databases (path configured via EDITH_SQLITE_DB in .env).",
       "transport": "stdio",
-      "command": "npx",
+      "command": "__VENV_PYTHON__",
       "args": [
-        "-y",
-        "mcp-server-sqlite-npx",
+        "backend/edith/mcp/sqlite_mcp_server.py",
         "${EDITH_SQLITE_DB}"
       ],
       "env": {},
@@ -104,7 +103,8 @@
         "@gongrzhe/server-gmail-autoauth-mcp"
       ],
       "env": {
-        "GMAIL_OAUTH_PATH": "${GMAIL_OAUTH_PATH}"
+        "GMAIL_OAUTH_PATH": "${GMAIL_OAUTH_PATH}",
+        "NODE_OPTIONS": "${EDITH_MCP_NODE_OPTIONS}"
       },
       "enabled": true,
       "setup_hint": "Set GMAIL_OAUTH_PATH in .env to your Google OAuth desktop JSON path."
@@ -121,7 +121,8 @@
         "@cocal/google-calendar-mcp"
       ],
       "env": {
-        "GOOGLE_OAUTH_CREDENTIALS": "${GOOGLE_OAUTH_CREDENTIALS}"
+        "GOOGLE_OAUTH_CREDENTIALS": "${GOOGLE_OAUTH_CREDENTIALS}",
+        "NODE_OPTIONS": "${EDITH_MCP_NODE_OPTIONS}"
       },
       "enabled": true,
       "setup_hint": "Set GOOGLE_OAUTH_CREDENTIALS in .env to your Google Cloud OAuth JSON path."

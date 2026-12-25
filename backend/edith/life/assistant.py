@@ -18,6 +18,7 @@ from loguru import logger
 
 from edith.life import parser as P
 from edith.life import services as S
+from edith.life.task_polish import polish_task_title
 
 _CTX: Dict[str, Dict[str, Any]] = {}
 _CTX_TTL = 15 * 60
@@ -88,6 +89,41 @@ async def handle(text: str, ctx_key: str = "default", source: str = "chat") -> O
 async def _pending(t: str, low: str, ctx: Dict[str, Any], source: str) -> Optional[Dict[str, Any]]:
     p = ctx.get("pending")
     if not p:
+        return None
+    if p["type"] == "confirm_task":
+        if P.is_yes(low):
+            ctx.pop("pending", None)
+            when = datetime.fromisoformat(p["when"]) if p.get("when") else None
+            task = await S.create_task_with_reminder(
+                p["title"],
+                when,
+                priority=p.get("priority", "medium"),
+                recurrence=p.get("recurrence"),
+            )
+            ctx["last_created"] = {"type": "task", "id": task["id"], "label": f"the task \"{p['title']}\""}
+            due = f", due {_when_words(when)}" if when else ""
+            return _r(
+                f"Added **{p['title']}** ({p.get('priority', 'medium')} priority{due}).",
+                "task",
+                task,
+                speech=f"Added {p['title']}.",
+            )
+        if P.is_no(low):
+            ctx.pop("pending", None)
+            return _r("Okay, I didn't add that task.", "cancelled")
+        # Treat reply as an edited wording: re-polish and ask to confirm again
+        cleaned_edit = polish_task_title(re.sub(r"^(?:change|edit|make|rename)\s+(?:it\s+)?(?:to\s+)?", "", t, flags=re.I))
+        if cleaned_edit and len(cleaned_edit.split()) <= 14:
+            p["title"] = cleaned_edit
+            when = datetime.fromisoformat(p["when"]) if p.get("when") else None
+            due = f", due {_when_words(when)}" if when else ""
+            return _r(
+                f"Updated preview: **{cleaned_edit}** ({p.get('priority', 'medium')} priority{due}). Add it? Say **yes**, **no**, or edit again.",
+                "confirm",
+                {"action": "confirm_task", "title": cleaned_edit, "priority": p.get("priority", "medium")},
+                speech=f"Should I add {cleaned_edit}? Yes or no?",
+            )
+        ctx.pop("pending", None)
         return None
     if p["type"] == "confirm":
         if P.is_yes(low):
@@ -321,7 +357,7 @@ async def _undo_delete_edit(t, low, ctx, source):
 
     m = re.match(rf"^(?:change|edit|update|correct|fix|make)\s+(?:the\s+|my\s+)?({_LAST_WORDS}\s+)?(.*?)\s*"
                  rf"(expense|transaction|payment|income|entry|purchase)?\s*(amount|category|method|description)?\s+(?:to|as|into)\s+(.+)$", low)
-    if m and (m.group(1) or m.group(3)):
+    if m and (m.group(1) or m.group(3)) and not re.search(r"\b(task|reminder)\b", low):
         what, kind_word, field, value = (m.group(2) or "").strip(), m.group(3), m.group(4), m.group(5).strip()
         kind = "income" if kind_word == "income" else ("expense" if kind_word in ("expense", "purchase") else None)
         tx = await S.last_transaction(what or None, kind)
@@ -564,6 +600,59 @@ async def _reminder(t, low, ctx, source):
 
 
 async def _task(t, low, ctx, source):
+    # Update / rename an existing task (supports "last task" / "that task" or fuzzy title)
+    um = re.match(
+        r"^(?:update|rename|edit|change)\s+(?:the\s+|my\s+)?(?:(last|latest|that|this)\s+task|task\s+(.+?))\s+(?:to|as)\s+(.+)$",
+        t,
+        re.I,
+    )
+    if um:
+        ref = (um.group(2) or "").strip()
+        new_raw = um.group(3).strip()
+        task = None
+        if um.group(1) and (ctx.get("last_created") or {}).get("type") == "task":
+            last_id = ctx["last_created"]["id"]
+            all_tasks = await S.list_tasks("all", 200)
+            task = next((x for x in all_tasks if x["id"] == last_id), None)
+        elif ref:
+            task = await S.find_task(ref)
+        if not task:
+            return _r(f"I couldn't find a task matching \"{ref or 'last task'}\".", "task_update")
+        # Check if user is updating priority, due date, or title
+        new_low = new_raw.lower().strip(" .!")
+        if new_low in ("low", "medium", "high", "critical", "urgent") or new_low.endswith(" priority"):
+            prio = re.sub(r"\s*priority$", "", new_low).strip()
+            prio = "high" if prio == "urgent" else prio
+            if prio in ("low", "medium", "high", "critical"):
+                upd = await S.update_task(task["id"], priority=prio)
+                return _r(f"Updated **{upd['title']}** priority to **{prio}**.", "task_update", upd,
+                          speech=f"Updated {upd['title']} to {prio} priority.")
+        new_when, _ = P.parse_when(new_raw, datetime.now())
+        if new_when and len(new_raw.split()) <= 5 and re.search(r"\b(today|tomorrow|tonight|monday|tuesday|wednesday|thursday|friday|saturday|sunday|am|pm|in\s+\d+)\b", new_low):
+            upd = await S.update_task(task["id"], due_date=new_when)
+            return _r(f"Rescheduled **{upd['title']}** to {_when_words(new_when)}.", "task_update", upd,
+                      speech=f"Rescheduled {upd['title']} to {_when_words(new_when)}.")
+        new_title = polish_task_title(new_raw)
+        upd = await S.update_task(task["id"], title=new_title)
+        ctx["last_created"] = {"type": "task", "id": upd["id"], "label": f"the task \"{upd['title']}\""}
+        return _r(f"Updated task to **{upd['title']}**.", "task_update", upd,
+                  speech=f"Updated task to {upd['title']}.")
+
+    pm_upd = re.match(
+        r"^(?:set|change)\s+(?:the\s+)?priority\s+(?:of|for)\s+(.+?)\s+to\s+(low|medium|high|critical|urgent)$",
+        low,
+        re.I,
+    )
+    if pm_upd:
+        target_name = pm_upd.group(1).strip()
+        prio = "high" if pm_upd.group(2).lower() == "urgent" else pm_upd.group(2).lower()
+        task = await S.find_task(target_name)
+        if not task:
+            return _r(f"I couldn't find a pending task matching \"{target_name}\".", "task_update")
+        upd = await S.update_task(task["id"], priority=prio)
+        return _r(f"Updated **{upd['title']}** priority to **{prio}**.", "task_update", upd,
+                  speech=f"Updated {upd['title']} to {prio} priority.")
+
     m = re.match(r"^(?:add|create|new)\s+(?:a\s+)?(?:new\s+)?(?:task|todo|to-do)\s*(?:to\s+|:)?\s*(.+)$|^(?:todo|to-do|task)\s*:\s*(.+)$", t, re.I)
     if m:
         body = (m.group(1) or m.group(2)).strip()
@@ -581,13 +670,25 @@ async def _task(t, low, ctx, source):
                 body = body[:dm.start()].strip(" ,")
         if not when:
             when, body = P.parse_when(body, datetime.now())
-        title = body.strip(" .,")
+        title = polish_task_title(body)
         if not title:
             return None
-        title = title[0].upper() + title[1:]
+        due = f", due {_when_words(when)}" if when else ""
+        if source == "voice":
+            ctx["pending"] = {
+                "type": "confirm_task",
+                "title": title,
+                "priority": priority,
+                "when": when.isoformat() if when else None,
+            }
+            return _r(
+                f"I understood this task: **{title}** ({priority} priority{due}). Should I add it? Say **yes**, **no**, or say the edited wording.",
+                "confirm",
+                {"action": "confirm_task", "title": title, "priority": priority},
+                speech=f"I heard: {title}, {priority} priority{due}. Should I add it? Yes or no?",
+            )
         task = await S.create_task_with_reminder(title, when, priority=priority)
         ctx["last_created"] = {"type": "task", "id": task["id"], "label": f"the task \"{title}\""}
-        due = f", due {_when_words(when)}" if when else ""
         return _r(f"Added **{title}** ({priority} priority{due}).", "task", task, speech=f"Added {title}.")
     if re.search(r"\b(pending|open|my|today'?s)\s+(tasks|todos|to-dos)\b|\bwhat'?s on my (plate|list)\b|\bwhat do i (have|need) to do\b", low):
         tasks = await S.list_tasks("pending", 20)

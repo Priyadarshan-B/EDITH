@@ -140,6 +140,153 @@ def test_plain_chat_is_not_an_automation(phrase):
 
 
 # --------------------------------------------------------------------------- #
+# Compact MCP catalog for the router prompt (free-tier TPM safety)
+# --------------------------------------------------------------------------- #
+
+def test_compact_catalog_is_small_and_informative():
+    catalog = [
+        {
+            "server_id": "gmail",
+            "tools": [
+                {
+                    "name": "search_emails",
+                    "description": "Searches the user's mailbox for messages matching a Gmail-style query. " * 5,
+                    "input_schema": {
+                        "type": "object",
+                        "properties": {
+                            "query": {"type": "string"},
+                            "maxResults": {"type": "integer"},
+                        },
+                        "required": ["query"],
+                    },
+                }
+            ],
+        }
+    ]
+    compact = orchestrator._compact_catalog(catalog)
+    assert "gmail.search_emails" in compact
+    assert "query:string" in compact
+    assert "[req: query]" in compact
+    # No full schema dump and the long description is truncated.
+    assert "type" not in compact.split(": ", 1)[-1] or len(compact) < 220
+
+
+def test_compact_catalog_caps_parameters():
+    catalog = [
+        {
+            "server_id": "demo",
+            "tools": [
+                {
+                    "name": "t",
+                    "description": "",
+                    "input_schema": {
+                        "properties": {f"p{i}": {"type": "string"} for i in range(30)}
+                    },
+                }
+            ],
+        }
+    ]
+    compact = orchestrator._compact_catalog(catalog)
+    assert compact.count(",") <= 8  # only the first 8 params are listed
+
+
+# --------------------------------------------------------------------------- #
+# Email triage workflow: "mark emails as read/unread" -> search + batch modify
+# --------------------------------------------------------------------------- #
+
+def test_extract_gmail_message_ids_is_defensive():
+    assert orchestrator._extract_gmail_message_ids('{"messages":[{"id":"a"},{"id":"b"}]}') == ["a", "b"]
+    assert orchestrator._extract_gmail_message_ids('[{"id":"c"}]') == ["c"]
+    assert orchestrator._extract_gmail_message_ids('{"messages":[]}') == []
+    assert orchestrator._extract_gmail_message_ids("not json") == []
+    assert orchestrator._extract_gmail_message_ids(None) == []
+
+
+@pytest.mark.parametrize(
+    "phrase",
+    [
+        "read my emails",               # no state change
+        "mark the email as read later",  # "read later" is not a state change
+        "what did my emails say",        # no mark
+    ],
+)
+def test_triage_intent_does_not_match(phrase):
+    assert orchestrator._TRIAGE_INTENT_RE.search(phrase) is None
+
+
+@pytest.mark.parametrize(
+    "phrase",
+    [
+        "make us mark them read, mark as read for date 23, 24 and 25th december",
+        "mark the emails from 23, 24 and 25th december as read",
+        "mark all as unread",
+        "mark the inbox messages as read",
+    ],
+)
+def test_triage_intent_matches(phrase):
+    assert orchestrator._TRIAGE_INTENT_RE.search(phrase)
+
+
+GMAIL_CATALOG = [
+    {"server_id": "gmail", "tools": [{"name": "search_emails"}, {"name": "batch_modify_emails"}]}
+]
+
+
+def _patch_triage_deps(monkeypatch, llm_json: str, search_output: str) -> list:
+    from edith.mcp import manager as mcp_manager_mod
+    from edith.providers import manager as providers_mod
+
+    calls: list = []
+
+    async def fake_generate(messages, temperature=0.1, max_tokens=200, **_kwargs):
+        return llm_json
+
+    async def fake_call_tool(server_id, tool_name, arguments):
+        calls.append((server_id, tool_name, arguments))
+        if tool_name == "search_emails":
+            return {"is_error": False, "output": search_output}
+        return {"is_error": False, "output": '{"success": true}'}
+
+    monkeypatch.setattr(providers_mod.model_manager, "generate_with_fallback", fake_generate)
+    monkeypatch.setattr(mcp_manager_mod.mcp_manager, "call_tool", fake_call_tool)
+    return calls
+
+
+async def test_email_triage_marks_read_via_batch_modify(monkeypatch):
+    calls = _patch_triage_deps(
+        monkeypatch,
+        '{"query": "after:2026/12/22 before:2026/12/26"}',
+        '{"messages":[{"id":"m1"},{"id":"m2"},{"id":"m3"}]}',
+    )
+    plan = await orchestrator._plan_email_triage(
+        "Make the emails mark as read for 23, 24 and 25th December of emails.", GMAIL_CATALOG
+    )
+    assert plan["action"] == "execute"
+    assert plan["server_id"] == "gmail"
+    assert plan["tool_name"] == "batch_modify_emails"
+    assert plan["arguments"]["messageIds"] == ["m1", "m2", "m3"]
+    assert plan["arguments"]["removeLabelIds"] == ["UNREAD"]
+    assert calls[0][1] == "search_emails"
+
+
+async def test_email_triage_unread_adds_label(monkeypatch):
+    _patch_triage_deps(monkeypatch, '{"query": "is:read newer_than:3d"}', '[{"id":"u1"}]')
+    plan = await orchestrator._plan_email_triage("mark all as unread", GMAIL_CATALOG)
+    assert plan["tool_name"] == "batch_modify_emails"
+    assert plan["arguments"]["addLabelIds"] == ["UNREAD"]
+
+
+async def test_email_triage_empty_search_returns_search_decision(monkeypatch):
+    _patch_triage_deps(monkeypatch, '{"query": "after:2020/01/01 before:2020/01/02"}', '{"messages":[]}')
+    plan = await orchestrator._plan_email_triage("mark the emails as read", GMAIL_CATALOG)
+    assert plan["tool_name"] == "search_emails"  # user sees the (empty) result summary
+
+
+async def test_email_triage_skips_without_gmail():
+    assert await orchestrator._plan_email_triage("mark the emails as read", []) is None
+
+
+# --------------------------------------------------------------------------- #
 # Routines storage
 # --------------------------------------------------------------------------- #
 

@@ -8,9 +8,11 @@
     "orientation": "default",
     "scheme": "edith",
     "userInterfaceStyle": "dark",
+    "icon": "./assets/icon.png",
     "web": {
       "bundler": "metro",
-      "output": "single"
+      "output": "single",
+      "favicon": "./assets/favicon.png"
     }
   }
 }

@@ -5,11 +5,11 @@ Maintains an immutable record of all tool calls and authorization decisions in S
 
 from __future__ import annotations
 import json
-from datetime import datetime
 from typing import Dict, Any, List
 from sqlalchemy import select, desc
 from loguru import logger
 
+from edith.core.timeutils import utc_now_naive
 from edith.memory.database import AsyncSessionLocal
 from edith.memory.models import SecurityAuditLog
 from edith.security.permissions import ActionRiskTier, AuthorizationMode
@@ -36,7 +36,7 @@ class AuditLogger:
                     authorization_mode=auth_val,
                     parameters_json=json.dumps(parameters, default=str),
                     status=status,
-                    executed_at=datetime.utcnow(),
+                    executed_at=utc_now_naive(),
                 )
                 session.add(log_entry)
                 await session.commit()

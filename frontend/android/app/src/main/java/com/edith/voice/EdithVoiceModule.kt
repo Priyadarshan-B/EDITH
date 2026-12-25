@@ -44,6 +44,9 @@ class EdithVoiceModule(private val reactContext: ReactApplicationContext) :
     private var ttsReady = false
     private val isRecordingWhisper = AtomicBoolean(false)
     private var whisperThread: Thread? = null
+    private val isContinuousListening = AtomicBoolean(false)
+    private val isPlaybackPaused = AtomicBoolean(false)
+    private var continuousThread: Thread? = null
 
     override fun getName(): String = "EdithVoice"
 
@@ -55,15 +58,18 @@ class EdithVoiceModule(private val reactContext: ReactApplicationContext) :
                     tts?.language = Locale.ENGLISH
                     tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                         override fun onStart(utteranceId: String?) {
+                            isPlaybackPaused.set(true)
                             emit("onSpeakStart", null)
                         }
 
                         override fun onDone(utteranceId: String?) {
+                            isPlaybackPaused.set(false)
                             emit("onSpeakDone", null)
                         }
 
                         @Deprecated("Deprecated in Java")
                         override fun onError(utteranceId: String?) {
+                            isPlaybackPaused.set(false)
                             emit("onSpeakDone", null)
                         }
                     })
@@ -429,14 +435,17 @@ class EdithVoiceModule(private val reactContext: ReactApplicationContext) :
                         mp.start()
                     }
                     setOnCompletionListener {
+                        isPlaybackPaused.set(false)
                         stopMediaPlayerOnly()
                         emit("onSpeakDone", null)
                     }
                     setOnErrorListener { _, _, _ ->
+                        isPlaybackPaused.set(false)
                         stopMediaPlayerOnly()
                         speakViaTtsFallback(fallbackText, rate.toFloat())
                         true
                     }
+                    isPlaybackPaused.set(true)
                     prepareAsync()
                 }
                 mediaPlayer = player
@@ -457,12 +466,172 @@ class EdithVoiceModule(private val reactContext: ReactApplicationContext) :
     @ReactMethod
     fun stopSpeaking() {
         mainHandler.post {
+            isPlaybackPaused.set(false)
             stopMediaPlayerOnly()
             try {
                 tts?.stop()
             } catch (_: Exception) {}
             emit("onSpeakDone", null)
         }
+    }
+
+    @ReactMethod
+    fun startContinuousWakeListening(uploadUrl: String, authToken: String?, promise: Promise) {
+        val granted = ContextCompat.checkSelfPermission(
+            reactContext,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!granted) {
+            promise.reject("NO_PERMISSION", "Microphone permission not granted")
+            return
+        }
+        if (isContinuousListening.getAndSet(true)) {
+            promise.resolve(true)
+            return
+        }
+
+        val sampleRate = 16000
+        val minBuf = AudioRecord.getMinBufferSize(
+            sampleRate,
+            AudioFormat.CHANNEL_IN_MONO,
+            AudioFormat.ENCODING_PCM_16BIT
+        )
+        val bufSize = maxOf(minBuf * 2, 4096)
+
+        val recorder = try {
+            AudioRecord(
+                MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                sampleRate,
+                AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.ENCODING_PCM_16BIT,
+                bufSize
+            )
+        } catch (e: Exception) {
+            isContinuousListening.set(false)
+            promise.reject("REC_ERROR", e.message ?: "Unable to initialize AudioRecord")
+            return
+        }
+
+        if (recorder.state != AudioRecord.STATE_INITIALIZED) {
+            recorder.release()
+            isContinuousListening.set(false)
+            promise.reject("REC_INIT", "AudioRecord initialization failed")
+            return
+        }
+
+        promise.resolve(true)
+
+        continuousThread = Thread {
+            val shortBuf = ShortArray(1024)
+            val preRoll = ArrayDeque<ByteArray>(6) // ~380ms pre-roll
+            val speechPcm = ByteArrayOutputStream()
+            var ambientFloor = 6.0
+            var inSpeech = false
+            var speechMs = 0L
+            var silenceMs = 0L
+            var lastRmsEmit = 0L
+
+            try {
+                recorder.startRecording()
+                while (isContinuousListening.get()) {
+                    if (isRecordingWhisper.get() || isPlaybackPaused.get()) {
+                        inSpeech = false
+                        speechMs = 0L
+                        silenceMs = 0L
+                        speechPcm.reset()
+                        preRoll.clear()
+                        Thread.sleep(120)
+                        continue
+                    }
+
+                    val read = recorder.read(shortBuf, 0, shortBuf.size)
+                    if (read <= 0) continue
+
+                    val chunkBytes = ByteArray(read * 2)
+                    var sumSq = 0.0
+                    for (i in 0 until read) {
+                        val s = shortBuf[i].toInt()
+                        chunkBytes[i * 2] = (s and 0xFF).toByte()
+                        chunkBytes[i * 2 + 1] = ((s shr 8) and 0xFF).toByte()
+                        sumSq += (s * s).toDouble()
+                    }
+
+                    val rms = sqrt(sumSq / read) / 32768.0
+                    val level = (rms * 420.0).coerceIn(0.0, 100.0)
+                    val chunkMs = (read * 1000L) / sampleRate
+                    val threshold = maxOf(14.0, ambientFloor * 1.9)
+
+                    val now = System.currentTimeMillis()
+                    if (now - lastRmsEmit > 120) {
+                        lastRmsEmit = now
+                        emit("onVoiceRms", Arguments.createMap().apply { putInt("level", level.toInt()) })
+                    }
+
+                    if (!inSpeech) {
+                        if (level >= threshold) {
+                            inSpeech = true
+                            speechMs = chunkMs
+                            silenceMs = 0L
+                            speechPcm.reset()
+                            for (p in preRoll) speechPcm.write(p)
+                            preRoll.clear()
+                            speechPcm.write(chunkBytes)
+                        } else {
+                            // Adapt ambient noise floor slowly when quiet
+                            ambientFloor = (ambientFloor * 0.95 + level * 0.05).coerceIn(3.0, 28.0)
+                            if (preRoll.size >= 5) preRoll.removeFirst()
+                            preRoll.addLast(chunkBytes)
+                        }
+                    } else {
+                        speechPcm.write(chunkBytes)
+                        if (level >= threshold * 0.75) {
+                            speechMs += chunkMs
+                            silenceMs = 0L
+                        } else {
+                            silenceMs += chunkMs
+                        }
+
+                        if (silenceMs >= 900L || speechMs >= 11000L) {
+                            val captured = speechPcm.toByteArray()
+                            val capturedMs = speechMs
+                            inSpeech = false
+                            speechMs = 0L
+                            silenceMs = 0L
+                            speechPcm.reset()
+
+                            // Ignore brief coughs, taps, or non-speech noise (< 420ms)
+                            if (capturedMs >= 420L && captured.size >= 12000) {
+                                try {
+                                    val wav = wrapPcmAsWav(captured, sampleRate, 1, 16)
+                                    val transcript = normalizeTranscript(uploadWavToWhisper(uploadUrl, wav, authToken))
+                                    if (transcript.isNotEmpty() && isContinuousListening.get()) {
+                                        emit("onWakeTranscript", Arguments.createMap().apply {
+                                            putString("text", transcript)
+                                        })
+                                    }
+                                } catch (_: Exception) {
+                                    // Silently ignore transient STT failures in continuous mode
+                                }
+                            }
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+                // Keep quiet on background AudioRecord teardown
+            } finally {
+                isContinuousListening.set(false)
+                try {
+                    recorder.stop()
+                } catch (_: Exception) {}
+                recorder.release()
+            }
+        }.apply { start() }
+    }
+
+    @ReactMethod
+    fun stopContinuousWakeListening(promise: Promise) {
+        isContinuousListening.set(false)
+        promise.resolve(true)
     }
 
     private fun speakViaTtsFallback(text: String, rate: Float) {
@@ -504,6 +673,7 @@ class EdithVoiceModule(private val reactContext: ReactApplicationContext) :
 
     override fun invalidate() {
         super.invalidate()
+        isContinuousListening.set(false)
         isRecordingWhisper.set(false)
         mainHandler.post {
             speechRecognizer?.destroy()

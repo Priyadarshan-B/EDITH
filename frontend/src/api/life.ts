@@ -350,6 +350,8 @@ export const lifeApi = {
   tasks: (status: 'pending' | 'completed' | 'overdue' | 'all' = 'pending') =>
     call<{tasks: LifeTask[]; reminders: Reminder[]}>(`/life/tasks?status=${status}`),
   completeTask: (id: string) => post(`/life/tasks/${id}/complete`),
+  updateTask: (id: string, body: {title?: string; priority?: string; status?: string; due_date?: string}) =>
+    call<LifeTask>(`/life/tasks/${id}`, {method: 'PATCH', body: JSON.stringify(body)}),
 
   // journal
   journal: (q?: string) => call<JournalEntry[]>(q ? `/life/journal?q=${encodeURIComponent(q)}` : '/life/journal'),
@@ -416,6 +418,76 @@ export const modesApi = {
   remove: (id: string) => del(`/automation/modes/${id}`),
   run: (id: string, dryRun = false) =>
     post<ModeRunResult>(`/automation/modes/${id}/run${dryRun ? '?dry_run=true' : ''}`, undefined, 120000),
+};
+
+// ------------------------------------------------------------------ smart triggers
+
+export type TriggerConditionType =
+  | 'battery_below'
+  | 'battery_above'
+  | 'disk_free_below'
+  | 'ram_usage_above';
+export type TriggerActionType = 'notify' | 'run_routine' | 'run_mode' | 'command';
+
+export interface TriggerCondition {
+  type: TriggerConditionType;
+  percent: number;
+  only_unplugged?: boolean;
+}
+
+export interface TriggerAction {
+  type: TriggerActionType;
+  title?: string;
+  body?: string;
+  name?: string;
+  id?: string;
+  text?: string;
+}
+
+export interface TriggerItem {
+  id: string;
+  name: string;
+  description: string;
+  condition: TriggerCondition;
+  action: TriggerAction;
+  cooldown_seconds: number;
+  enabled: boolean;
+  created_at: string;
+  last_fired: string | null;
+  last_result: string | null;
+  fire_count: number;
+}
+
+export interface TriggerMetrics {
+  battery_percent: number | null;
+  battery_plugged: boolean | null;
+  disk_free_percent: number | null;
+  ram_used_percent: number | null;
+}
+
+export interface TriggerTestResult {
+  status: string;
+  message?: string;
+  trigger?: string;
+  condition_now?: string;
+  condition_met?: boolean;
+}
+
+export const triggersApi = {
+  list: () => call<{triggers: TriggerItem[]}>('/automation/triggers'),
+  metrics: () => call<TriggerMetrics>('/automation/triggers/metrics', {}, 8000),
+  create: (t: {
+    name: string;
+    description?: string;
+    condition: TriggerCondition;
+    action: TriggerAction;
+    cooldown_seconds?: number;
+    enabled?: boolean;
+  }) => post<TriggerItem>('/automation/triggers', t),
+  update: (id: string, changes: Record<string, any>) =>
+    patch<TriggerItem>(`/automation/triggers/${id}`, changes),
+  remove: (id: string) => del<{status: string}>(`/automation/triggers/${id}`),
+  test: (id: string) => post<TriggerTestResult>(`/automation/triggers/${id}/test`, undefined, 30000),
 };
 
 export const wakeApi = {

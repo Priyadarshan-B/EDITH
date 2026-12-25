@@ -16,6 +16,7 @@ export interface VoiceListeners {
   onRms?: (level: number) => void;
   onPartial?: (text: string) => void;
   onResult?: (text: string) => void;
+  onWakeTranscript?: (text: string) => void;
   onEnd?: () => void;
   onError?: (message: string) => void;
   onSpeakStart?: () => void;
@@ -57,13 +58,6 @@ export async function ensureMicPermission(): Promise<boolean> {
   if (Platform.OS !== 'android') return true;
   const granted = await PermissionsAndroid.request(
     PermissionsAndroid.PERMISSIONS.RECORD_AUDIO,
-    {
-      title: 'EDITH Microphone Permission',
-      message:
-        'EDITH needs microphone access so you can talk to her hands-free.',
-      buttonPositive: 'Allow',
-      buttonNegative: 'Cancel',
-    },
   );
   return granted === PermissionsAndroid.RESULTS.GRANTED;
 }
@@ -83,6 +77,9 @@ export function subscribeVoiceEvents(listeners: VoiceListeners): () => void {
     emitter.addListener('onVoiceResult', e => {
       if (e?.text) listeners.onResult?.(normalizeEdithTranscript(e.text));
     }),
+    emitter.addListener('onWakeTranscript', e => {
+      if (e?.text) listeners.onWakeTranscript?.(normalizeEdithTranscript(e.text));
+    }),
     emitter.addListener('onVoiceEnd', () => listeners.onEnd?.()),
     emitter.addListener('onVoiceError', e =>
       listeners.onError?.(e?.message || 'Speech error'),
@@ -91,6 +88,23 @@ export function subscribeVoiceEvents(listeners: VoiceListeners): () => void {
     emitter.addListener('onSpeakDone', () => listeners.onSpeakDone?.()),
   ];
   return () => subs.forEach(s => s.remove());
+}
+
+export async function startContinuousWakeListening(
+  isConnected = true,
+): Promise<boolean> {
+  if (Platform.OS !== 'android' || !EdithVoice?.startContinuousWakeListening || !isConnected) {
+    return false;
+  }
+  const url = `${getApiBase()}/api/v1/voice/transcribe`;
+  return Boolean(await EdithVoice.startContinuousWakeListening(url, getAuthToken()));
+}
+
+export async function stopContinuousWakeListening(): Promise<void> {
+  if (Platform.OS !== 'android' || !EdithVoice?.stopContinuousWakeListening) {
+    return;
+  }
+  await EdithVoice.stopContinuousWakeListening().catch(() => {});
 }
 
 export async function startPhoneListening(
@@ -156,9 +170,34 @@ export function speakSpokenResponse(
   spokenText: string,
   voicePack: string,
   rate: number,
+  engine: 'device' | 'neural' = 'device',
 ): void {
   const clean = spokenText.trim();
   if (!clean) return;
+
+  if (engine === 'device') {
+    if (Platform.OS === 'web') {
+      const g = globalThis as any;
+      stopSpeaking();
+      try {
+        if (g.speechSynthesis && g.SpeechSynthesisUtterance) {
+          const u = new g.SpeechSynthesisUtterance(clean);
+          u.rate = rate;
+          u.onstart = () => webListeners.forEach(l => l.onSpeakStart?.());
+          u.onend = () => webListeners.forEach(l => l.onSpeakDone?.());
+          g.speechSynthesis.speak(u);
+          return;
+        }
+      } catch {}
+      webListeners.forEach(l => l.onSpeakDone?.());
+      return;
+    }
+    if (!EdithVoice) return;
+    if (EdithVoice.speakText) {
+      EdithVoice.speakText(clean, rate);
+      return;
+    }
+  }
 
   const base = getApiBase();
   const token = getAuthToken();

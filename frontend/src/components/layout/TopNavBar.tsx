@@ -1,11 +1,13 @@
 import React from 'react';
 import {Pressable, ScrollView, StyleSheet, Text, View} from 'react-native';
-import {Cloud, Cpu, HardDrive, Plus, ServerOff, Sparkles} from 'lucide-react-native';
+import {Cloud, Cpu, HardDrive, Mic, MicOff, Plus, ServerOff, Sparkles} from 'lucide-react-native';
 import {Colors, Layout, Radii} from '../../theme/tokens';
 import {NavSection} from '../../types';
 import {useResponsiveLayout} from '../../theme/styles';
 import {NAV_ITEMS, sectionLabel} from '../../navigation';
 import {useSystemStore} from '../../stores/systemStore';
+import {useVoiceStore} from '../../stores/voiceStore';
+import {wsClient} from '../../api/ws';
 
 interface TopNavBarProps {
   activeSection: NavSection;
@@ -73,6 +75,14 @@ export const TopNavBar: React.FC<TopNavBarProps> = ({
   operatorName,
 }) => {
   const {isMobile, isDesktop} = useResponsiveLayout();
+  const wakeWordEnabled = useVoiceStore(s => s.wakeWordEnabled);
+  const setWakeWordEnabled = useVoiceStore(s => s.setWakeWordEnabled);
+
+  const toggleGlobalMic = () => {
+    const next = !wakeWordEnabled;
+    setWakeWordEnabled(next);
+    wsClient.send('SET_WAKE_WORD_ENABLED', {enabled: next});
+  };
 
   return (
     <View style={styles.bar}>
@@ -121,6 +131,34 @@ export const TopNavBar: React.FC<TopNavBarProps> = ({
 
       {/* Actions */}
       <View style={styles.actionsRow}>
+        <Pressable
+          onPress={toggleGlobalMic}
+          accessibilityRole="button"
+          accessibilityLabel={wakeWordEnabled ? 'Turn always-on mic off' : 'Turn always-on mic on'}
+          style={[
+            styles.statusPill,
+            {
+              borderColor: wakeWordEnabled ? Colors.teal + '88' : Colors.borderSubtle,
+              backgroundColor: wakeWordEnabled ? Colors.tealGlow : Colors.bgCard,
+            },
+          ]}>
+          {wakeWordEnabled ? (
+            <Mic size={14} color={Colors.teal} />
+          ) : (
+            <MicOff size={14} color={Colors.textMuted} />
+          )}
+          {!isMobile && (
+            <Text
+              numberOfLines={1}
+              style={[
+                styles.statusText,
+                {color: wakeWordEnabled ? Colors.teal : Colors.textMuted},
+              ]}>
+              {wakeWordEnabled ? 'Mic ON' : 'Mic OFF'}
+            </Text>
+          )}
+        </Pressable>
+
         <EngineStatusPill
           compact={!isDesktop}
           onPress={onOpenServerSettings}

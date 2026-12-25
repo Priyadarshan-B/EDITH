@@ -11,6 +11,7 @@ from sqlalchemy import select, desc
 from sqlalchemy.ext.asyncio import AsyncSession
 from loguru import logger
 
+from edith.core.timeutils import utc_now_naive
 from edith.memory.database import get_db_session
 from edith.memory.models import Task, Reminder
 from edith.productivity.scheduler import edith_scheduler
@@ -163,7 +164,7 @@ async def update_task(
     if payload.status is not None:
         task.status = payload.status
         if payload.status == "completed":
-            task.completed_at = datetime.utcnow()
+            task.completed_at = utc_now_naive()
         else:
             task.completed_at = None
     if payload.priority is not None:
@@ -297,7 +298,7 @@ async def get_daily_briefing(
     completed = [t for t in all_tasks if t.status == "completed"]
     urgent = [t for t in pending if t.priority in ("high", "urgent")]
 
-    now = datetime.utcnow()
+    now = utc_now_naive()
     reminders_res = await db.execute(
         select(Reminder).where(Reminder.is_acknowledged == False).order_by(Reminder.trigger_at.asc())
     )

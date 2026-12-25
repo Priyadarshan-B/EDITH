@@ -9,7 +9,9 @@ import os
 import uuid
 import time
 import re
+from datetime import date, datetime
 from typing import Dict, Any, List, Optional, Tuple
+import httpx
 from loguru import logger
 
 from edith.security.permissions import (
@@ -28,12 +30,51 @@ class NativeOrchestrator:
         self.pending_build_prompt: Optional[str] = None
         self.pending_mcp_action: Optional[Dict[str, Any]] = None
 
+    @staticmethod
+    def _compact_catalog(catalog: List[Dict[str, Any]]) -> str:
+        """Renders the MCP tool catalog as compact one-line entries.
+
+        Embedding the full JSON catalog (with every tool's complete input
+        schema) blows the context window of small / free-tier router models.
+        Observed on 2026-12-25: an 8.4k-token router request against Groq's
+        8k TPM limit made every MCP tool decision fail (the assistant then
+        claimed it could not, e.g., read email). One line per tool keeps the
+        router prompt small while retaining what the router needs to pick a
+        tool and build arguments: names, parameter types, required args and
+        a short description.
+        """
+        lines: List[str] = []
+        for srv in catalog:
+            sid = srv.get("server_id", "?")
+            for t in srv.get("tools", []):
+                desc = " ".join((t.get("description") or "").split())
+                if len(desc) > 70:
+                    desc = desc[:67] + "..."
+                schema = t.get("input_schema") or {}
+                props = schema.get("properties") or {}
+                req = schema.get("required") or []
+                params = ", ".join(
+                    f"{k}:{(props.get(k) or {}).get('type', 'any')}"
+                    for k in list(props)[:8]
+                )
+                line = f"- {sid}.{t.get('name', '?')}"
+                if params:
+                    line += f"({params})"
+                if req:
+                    line += f" [req: {','.join(str(r) for r in req)}]"
+                if desc:
+                    line += f": {desc}"
+                lines.append(line)
+        return "\n".join(lines)
+
     def detect_tool_intent(self, user_prompt: str) -> Optional[Tuple[str, Dict[str, Any]]]:
         """
         Fast deterministic parser for common desktop commands.
         Falls back to LLM reasoning when needed.
         """
-        prompt = user_prompt.strip().lower()
+        # Strip trailing sentence punctuation added by STT (e.g. "Open VS Code.")
+        cleaned_prompt = user_prompt.strip().rstrip(" .!?")
+        prompt = cleaned_prompt.lower()
 
         # 0. If EDITH previously asked where to save a project build, treat path/folder reply as destination
         if self.pending_build_prompt:
@@ -537,6 +578,239 @@ class NativeOrchestrator:
         except Exception:
             return None
 
+    # ------------------------------------------------------------------ #
+    # Email state-change workflow ("mark emails as read/unread")
+    #
+    # Gmail has no single tool that modifies messages by search query:
+    # marking requires search_emails -> batch_modify_emails. The one-shot
+    # router cannot express that, so the search step runs here and a
+    # ready-to-execute batch_modify decision is returned (chat.py executes
+    # and summarizes it like any other MCP call).
+    # ------------------------------------------------------------------ #
+
+    _TRIAGE_INTENT_RE = re.compile(
+        r"\bmark\b[^.;?!\n]{0,60}\b(read|unread)\b(?!\s+later)"
+        r"|\b(read|unread)\b(?!\s+later)[^.;?!\n]{0,40}\bmark\b",
+        re.IGNORECASE,
+    )
+    _TRIAGE_EMAIL_RE = re.compile(
+        r"\b(emails?|gmail|inboxes?|mails?|messages?)\b", re.IGNORECASE
+    )
+    # Anaphoric commands ("mark them read") carry no email noun but are still
+    # email triage when they follow an email request in the conversation.
+    _TRIAGE_ANAPHORA_RE = re.compile(r"\b(them|it|all|those|these)\b", re.IGNORECASE)
+
+    @classmethod
+    def _extract_gmail_message_ids(cls, raw: Any, cap: int = 200) -> List[str]:
+        """Pulls message ids out of a gmail search_emails result (JSON or plain-text 'ID: ...')."""
+        if isinstance(raw, (bytes, bytearray)):
+            try:
+                raw = raw.decode("utf-8", "replace")
+            except Exception:
+                return []
+        if not isinstance(raw, str):
+            raw = str(raw or "")
+        ids: List[str] = []
+        try:
+            data = json.loads(raw)
+            if isinstance(data, dict):
+                data = data.get("messages") or data.get("emails") or data.get("results") or []
+            if isinstance(data, list):
+                for item in data:
+                    if isinstance(item, dict) and item.get("id"):
+                        ids.append(str(item["id"]))
+                    if len(ids) >= cap:
+                        break
+                if ids:
+                    return ids
+        except ValueError:
+            pass
+        # @gongrzhe/server-gmail-autoauth-mcp returns plain text blocks starting with "ID: <hex>"
+        for match in re.finditer(r"(?m)^\s*ID:\s*([0-9a-zA-Z_-]+)\s*$", raw):
+            ids.append(match.group(1))
+            if len(ids) >= cap:
+                break
+        return ids
+
+    @staticmethod
+    def _filter_catalog_for_prompt(
+        catalog: List[Dict[str, Any]], prompt: str
+    ) -> List[Dict[str, Any]]:
+        """Narrows the MCP tool catalog to the server(s) relevant to the query.
+
+        With 9 servers / 79 tools the full catalog is ~3.2k tokens; filtering per
+        domain keeps the router prompt small (~400-900 tokens), faster, and far
+        more accurate on both cloud and local models.
+        """
+        low = (prompt or "").lower()
+        domain_rules = [
+            ("gmail", r"\b(gmail|e-?mails?|inbox|unread|mail|mails|newsletter|drafts?|send mail)\b"),
+            ("google-calendar", r"\b(calendar|meetings?|appointments?|events?|agenda|schedule|freebusy)\b"),
+            ("github", r"\b(github|repos?|repository|repositories|pull requests?|prs?|commits?|issues?|branch|branches|fork)\b"),
+            ("duckduckgo-search", r"\b(search|web|google|duckduckgo|look up|lookup|news|headlines?|latest|online|weather|price)\b"),
+            ("sqlite-db", r"\b(sqlite|database|sql|tables?|rows?|query)\b"),
+            ("context7-docs", r"\b(docs?|documentation|library|api ref)\b"),
+            ("knowledge-memory", r"\b(remember|memory|knowledge|recall)\b"),
+            ("edith-core-mcp", r"\b(quick notes?|notes?|fetch|https?://|url)\b"),
+        ]
+        matched_ids = {
+            sid for sid, pat in domain_rules if re.search(pat, low, re.IGNORECASE)
+        }
+        if not matched_ids:
+            return catalog
+        filtered = [srv for srv in catalog if srv.get("server_id") in matched_ids]
+        return filtered or catalog
+
+    @staticmethod
+    def _detect_access_question(low: str) -> bool:
+        return bool(re.search(
+            r"\b(do you have|have you got|can you|are you connected|connected to)\b"
+            r".{0,45}\b(access|connected|check|read|see)\b"
+            r".{0,60}\b(e-?mails?|gmail|calendar|github|accounts?|mcp)\b",
+            low,
+        ))
+
+    @staticmethod
+    async def _fetch_github_account_summary(list_repos: bool = False) -> Optional[str]:
+        """Reads the authenticated GitHub user & owned repositories via the configured token."""
+        token = (
+            os.environ.get("GITHUB_PERSONAL_ACCESS_TOKEN")
+            or os.environ.get("GITHUB_TOKEN")
+            or ""
+        ).strip()
+        if not token:
+            return None
+        headers = {
+            "Authorization": f"Bearer {token}",
+            "Accept": "application/vnd.github+json",
+        }
+        try:
+            async with httpx.AsyncClient(timeout=10.0) as client:
+                u_resp = await client.get("https://api.github.com/user", headers=headers)
+                if u_resp.status_code != 200:
+                    return None
+                user = u_resp.json()
+                login = user.get("login", "unknown")
+                pub = user.get("public_repos")
+                priv = user.get("total_private_repos")
+                if priv is None:
+                    priv = user.get("owned_private_repos")
+
+                repos_resp = await client.get(
+                    "https://api.github.com/user/repos",
+                    headers=headers,
+                    params={"per_page": 100, "sort": "updated", "affiliation": "owner"},
+                )
+                repo_names: List[str] = []
+                repo_count_str = ""
+                if repos_resp.status_code == 200 and isinstance(repos_resp.json(), list):
+                    repos = repos_resp.json()
+                    pub_list = [r for r in repos if not r.get("private")]
+                    priv_list = [r for r in repos if r.get("private")]
+                    repo_names = [r.get("name", "") for r in repos if r.get("name")][:15]
+                    if priv_list:
+                        repo_count_str = f"{len(repos)} owned repositories ({len(pub_list)} public, {len(priv_list)} private)"
+                    elif isinstance(pub, int) and len(repos) <= pub:
+                        repo_count_str = f"{pub} public repositories (private repo count isn't exposed by this token's scope)"
+                    else:
+                        repo_count_str = f"{len(repos)} repositories"
+                else:
+                    total = (pub or 0) + (priv or 0)
+                    repo_count_str = f"{total} repositories" if priv is not None else f"{pub} public repositories"
+
+                if list_repos and repo_names:
+                    shown = ", ".join(repo_names[:12])
+                    return (
+                        f"Boss, your connected GitHub account **{login}** has **{repo_count_str}**.\n"
+                        f"Recently updated: {shown}"
+                    )
+                return f"Boss, your connected GitHub account **{login}** has **{repo_count_str}**."
+        except Exception as e:
+            logger.warning(f"GitHub account lookup failed: {e}")
+            return None
+
+    async def _plan_email_triage(
+        self, user_prompt: str, catalog: List[Dict[str, Any]]
+    ) -> Optional[Dict[str, Any]]:
+        """Plans the two-step Gmail search -> batch-modify workflow for
+        "mark (emails) as read/unread" commands. Returns None when the command
+        is not email triage, so the caller falls through to the normal router.
+        """
+        low = user_prompt.lower()
+        if not self._TRIAGE_INTENT_RE.search(low):
+            return None
+        if not (self._TRIAGE_EMAIL_RE.search(low) or self._TRIAGE_ANAPHORA_RE.search(low)):
+            return None
+        gmail = next((s for s in catalog if s.get("server_id") == "gmail"), None)
+        if not gmail:
+            return None
+
+        from edith.mcp.manager import mcp_manager
+        from edith.providers.manager import model_manager
+
+        target_unread = bool(re.search(r"\bunread\b", low))
+        system = (
+            "You convert email commands into Gmail search queries. Reply with ONLY a JSON object: "
+            '{"query": "<gmail search query>"}. Use Gmail operators such as after:YYYY/MM/DD, '
+            "before:YYYY/MM/DD, from:, is:unread, newer_than:Xd, has:attachment. "
+            f"Today's date is {date.today().isoformat()}. For a range like '23, 24 and 25th December' "
+            "use after:<the day before the range starts> before:<the day after the range ends>. "
+            "Never invent senders or topics the user did not mention."
+        )
+        try:
+            raw = await model_manager.generate_with_fallback(
+                [
+                    {"role": "system", "content": system},
+                    {"role": "user", "content": user_prompt},
+                ],
+                temperature=0.1,
+                max_tokens=200,
+                prefer="online",
+            )
+        except Exception as e:
+            logger.warning(f"Email triage query generation failed: {e}")
+            return None
+        decision = self._extract_json_object(raw) or {}
+        query = str(decision.get("query") or "").strip()
+        if not query:
+            return None
+
+        # Run the search step now so the batch modify carries real message ids.
+        try:
+            search_res = await mcp_manager.call_tool(
+                "gmail", "search_emails", {"query": query, "maxResults": 100}
+            )
+        except Exception as e:
+            logger.warning(f"Email triage search failed: {e}")
+            return None
+        if search_res.get("is_error"):
+            return None
+        ids = self._extract_gmail_message_ids(search_res.get("output"))
+        if not ids:
+            # Nothing matched: hand the search itself back so the user sees the
+            # (empty) result summary instead of a silent no-op.
+            return {
+                "action": "execute",
+                "server_id": "gmail",
+                "tool_name": "search_emails",
+                "arguments": {"query": query},
+            }
+        args: Dict[str, Any] = {"messageIds": ids}
+        if target_unread:
+            args["addLabelIds"] = ["UNREAD"]
+        else:
+            args["removeLabelIds"] = ["UNREAD"]
+        logger.info(
+            f"Email triage: {len(ids)} message(s) matched '{query}' -> batch_modify_emails "
+            f"{'add' if target_unread else 'remove'} UNREAD"
+        )
+        return {
+            "action": "execute",
+            "server_id": "gmail",
+            "tool_name": "batch_modify_emails",
+            "arguments": args,
+        }
+
     async def plan_mcp_action(
         self,
         user_prompt: str,
@@ -555,11 +829,21 @@ class NativeOrchestrator:
         effective_prompt = user_prompt.strip()
         if self.pending_mcp_action:
             pending = self.pending_mcp_action
-            if low in ("cancel", "no", "nope", "stop", "abort", "nevermind", "skip", "don't", "dont"):
+            pending_srv = str(pending.get("server_id") or "").lower()
+            switched_domain = (
+                len(low.split()) >= 5
+                and (
+                    ("github" in low and pending_srv != "github")
+                    or ("calendar" in low and pending_srv != "google-calendar")
+                    or (re.search(r"\b(gmail|emails?|inbox)\b", low) and pending_srv != "gmail")
+                )
+            )
+            if switched_domain:
+                self.pending_mcp_action = None
+            elif low in ("cancel", "no", "nope", "stop", "abort", "nevermind", "skip", "don't", "dont"):
                 self.pending_mcp_action = None
                 return {"action": "cancelled"}
-
-            if pending.get("awaiting_confirmation") and low in (
+            elif pending.get("awaiting_confirmation") and low in (
                 "yes", "yeah", "yep", "confirm", "proceed", "ok", "okay", "do it", "go ahead", "sure", "send", "run"
             ):
                 self.pending_mcp_action = None
@@ -569,16 +853,16 @@ class NativeOrchestrator:
                     "tool_name": pending["tool_name"],
                     "arguments": pending.get("arguments") or {},
                 }
-
-            # User replied with clarifying details -> combine with original request
-            orig = pending.get("original_prompt", "")
-            partial = pending.get("arguments") or {}
-            effective_prompt = (
-                f"Original request: {orig}\n"
-                f"Partial arguments so far: {json.dumps(partial)}\n"
-                f"User's clarification: {user_prompt.strip()}"
-            )
-            self.pending_mcp_action = None
+            else:
+                # User replied with clarifying details -> combine with original request
+                orig = pending.get("original_prompt", "")
+                partial = pending.get("arguments") or {}
+                effective_prompt = (
+                    f"Original request: {orig}\n"
+                    f"Partial arguments so far: {json.dumps(partial)}\n"
+                    f"User's clarification: {user_prompt.strip()}"
+                )
+                self.pending_mcp_action = None
 
         # Skip pure greetings / trivial chitchat and non-tool conversational prompts
         conversational_only = (
@@ -596,13 +880,57 @@ class NativeOrchestrator:
         if not catalog:
             return {"action": "none"}
 
+        # Answer "do you have access to my emails/calendar/github?" truthfully from live MCP state.
+        if self._detect_access_question(low):
+            connected_ids = [s.get("server_id", "") for s in catalog]
+            nice_names = {
+                "gmail": "Gmail",
+                "google-calendar": "Google Calendar",
+                "github": "GitHub",
+                "duckduckgo-search": "Web Search",
+                "sqlite-db": "SQLite DB",
+                "knowledge-memory": "Knowledge Memory",
+                "context7-docs": "Docs (Context7)",
+                "edith-core-mcp": "EDITH Core",
+            }
+            active_list = ", ".join(nice_names.get(i, i) for i in connected_ids if i)
+            return {
+                "action": "direct_reply",
+                "reply": (
+                    f"Yes, Boss! I currently have live MCP access to: **{active_list}**.\n"
+                    "You can ask me directly — for example:\n"
+                    "- `check my unread emails`\n"
+                    "- `what meetings do I have tomorrow`\n"
+                    "- `how many repositories do I have on GitHub`\n"
+                    "I'll still ask before sending emails or making changes."
+                ),
+                "label": "mcp_status",
+            }
+
+        # Direct read-only GitHub account/repo-count handler (GitHub MCP lacks get_me / list_my_repos).
+        if any(s.get("server_id") == "github" for s in catalog) and re.search(
+            r"\b(how many|count|list|show|what are)\b.{0,30}\b(my\s+)?(github\s+)?(repos?|repositories)\b"
+            r"|\bmy github\b.{0,20}\b(repos?|repositories|account)\b",
+            low,
+        ):
+            wants_list = bool(re.search(r"\b(list|show|what are|names?)\b", low))
+            gh_summary = await self._fetch_github_account_summary(list_repos=wants_list)
+            if gh_summary:
+                return {"action": "direct_reply", "reply": gh_summary, "label": "github.user_repos"}
+
+        # Email state-change commands need the two-step workflow the one-shot
+        # router cannot express — plan them here (None for everything else).
+        triage = await self._plan_email_triage(user_prompt, catalog)
+        if triage is not None:
+            return triage
+
         # Fast keyword pre-filter: only invoke the MCP router LLM when the prompt
         # plausibly relates to an external tool/MCP capability (avoids slow blocking LLM call on normal chat).
         mcp_trigger_keywords = (
             "search", "web", "google", "duckduckgo", "look up", "lookup", "find online",
             "news", "latest", "weather", "docs", "documentation", "library", "api",
-            "github", "repo", "repository", "issue", "pull request", "commit",
-            "email", "gmail", "mail", "send", "inbox", "calendar", "meeting", "event",
+            "github", "repo", "repository", "repositories", "issue", "pull request", "commit",
+            "email", "emails", "gmail", "mail", "send", "inbox", "unread", "calendar", "meeting", "meetings", "event", "events",
             "sqlite", "database", "sql", "table", "query", "row",
             "remember", "memory", "knowledge", "save note", "recall",
             "mcp", "tool", "think step", "analyze deeply",
@@ -617,28 +945,44 @@ class NativeOrchestrator:
         if not any(kw in low for kw in mcp_trigger_keywords) and not any(tok in low for tok in tool_name_tokens):
             return {"action": "none"}
 
+        filtered_catalog = self._filter_catalog_for_prompt(catalog, effective_prompt)
         valid_tools = {
             (srv["server_id"], t["name"])
             for srv in catalog
             for t in srv["tools"]
         }
 
+        now_local = datetime.now().astimezone()
+        tz_offset = now_local.strftime("%z")
+        tz_iso = f"{tz_offset[:3]}:{tz_offset[3:]}" if len(tz_offset) == 5 else "+00:00"
         system_msg = {
             "role": "system",
             "content": (
                 "You are EDITH's automatic MCP tool router. Given the user's request and the connected MCP tools, "
                 "choose the best matching MCP server & tool automatically — the user will NOT name the MCP server.\n"
+                f"Current local time: {now_local.strftime('%A, %Y-%m-%d %H:%M')} (UTC{tz_iso}).\n"
                 "Respond with ONLY a single JSON object (no markdown, no extra text) in one of these 3 formats:\n"
                 '1) {"action": "none"}  (if normal conversation / general knowledge that does NOT need any MCP tool)\n'
                 '2) {"action": "ask", "question": "<clear concise question>", "server_id": "<id>", "tool_name": "<tool>", "arguments": {<known args>}}  '
-                "(if an MCP tool fits, but required info is missing or ambiguous — e.g., missing email recipient, date/time, repo, or search target)\n"
+                "(ONLY when a mutating/risky action is missing required info like recipient, email body, or repo name)\n"
                 '3) {"action": "call", "server_id": "<id>", "tool_name": "<tool>", "arguments": {<args>}}  '
-                "(if you have enough info to call the tool)\n\n"
-                f"Connected MCP Catalog:\n{json.dumps(catalog)}"
+                "(whenever you have enough info to run a read-only or well-specified tool)\n"
+                "Sensible defaults (ALWAYS prefer 'call' over 'ask' for read-only requests):\n"
+                "- Unread emails / summary of unread emails -> gmail.search_emails with {\"query\": \"is:unread newer_than:7d\", \"maxResults\": 15}\n"
+                "- Recent emails / check my inbox -> gmail.search_emails with {\"query\": \"newer_than:7d\", \"maxResults\": 15}\n"
+                "- Calendar / meetings today or tomorrow -> google-calendar.list-events with {\"calendarId\": \"primary\", \"timeMin\": \"<ISO>\", \"timeMax\": \"<ISO>\"}\n"
+                "- Never ask the user for usernames, passwords, folders, or date ranges on simple read-only queries.\n\n"
+                f"Connected MCP Catalog:\n{self._compact_catalog(filtered_catalog)}"
             ),
         }
 
-        recent_ctx = (conversation_history or [])[-4:]
+        # Keep only the tail of each recent message: long voice transcripts can
+        # otherwise push the router request over small models' token limits.
+        recent_ctx = [
+            {"role": m.get("role", "user"), "content": str(m.get("content", ""))[-600:]}
+            for m in (conversation_history or [])[-4:]
+            if isinstance(m, dict)
+        ]
         router_messages = [system_msg] + recent_ctx + [{"role": "user", "content": effective_prompt}]
 
         try:
@@ -646,6 +990,7 @@ class NativeOrchestrator:
                 router_messages,
                 temperature=0.1,
                 max_tokens=450,
+                prefer="online",
             )
         except Exception as e:
             logger.warning(f"MCP router LLM call failed: {e}")

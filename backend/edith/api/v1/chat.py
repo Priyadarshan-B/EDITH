@@ -15,6 +15,7 @@ from sqlalchemy import select, desc, func
 from sqlalchemy.ext.asyncio import AsyncSession
 from loguru import logger
 
+from edith.core.timeutils import utc_now_naive
 from edith.memory.database import get_db_session
 from edith.memory.models import Conversation, Message
 from edith.memory.vector_store import vector_store
@@ -45,6 +46,7 @@ class ChatStreamRequest(BaseModel):
     messages: List[MessageIn]
     temperature: float = 0.7
     max_tokens: Optional[int] = None
+    source: str = "chat"  # "chat" | "voice"
 
 
 class MessageOut(BaseModel):
@@ -268,7 +270,7 @@ async def chat_stream(
         else:
             conv = await db.get(Conversation, conv_id)
             if conv:
-                conv.updated_at = datetime.utcnow()
+                conv.updated_at = utc_now_naive()
                 await db.commit()
         if last_user_msg.role == "user":
             db.add(Message(conversation_id=conv_id, role="user", content=last_user_msg.content, model_used=None))
@@ -337,7 +339,8 @@ async def chat_stream(
             f"3. For confirmations or sensitive actions, politely check in with '{u_title}'.\n"
             "6. Lead with the answer in 1-3 sentences, then details only if needed. The user can say 'explain more' for depth.\n"
             "4. For news, current events, or tool/MCP results, give a crisp, friendly summary with a touch of personality.\n"
-            "5. If something fails or you are unsure, say so gently and suggest a next step; never invent facts.\n\n"
+            "5. If something fails or you are unsure, say so gently and suggest a next step; never invent facts.\n"
+            "7. NEVER invent email subjects, senders, calendar events, or GitHub repository counts, and NEVER ask the user for usernames or passwords for connected accounts (Gmail, Google Calendar, GitHub).\n\n"
             f"Current local date/time: {datetime.now().strftime('%A, %d %B %Y, %H:%M')}.\n"
             "PC AUTOMATION YOU CAN DO (the user just types or says these):\n"
             "- 'set volume to 30', 'mute', 'pause music', 'next song', 'lock my pc', 'take a screenshot'\n"
@@ -414,11 +417,13 @@ async def chat_stream(
                 try:
                     from edith.life import assistant as life_assistant
                     direct_reply = await life_assistant.handle(last_user_msg.content, conv_id or "default",
-                                                               source="chat")
+                                                               source=payload.source or "chat")
                 except Exception as e:
                     logger.warning(f"Life assistant failed: {e}")
 
         tool_plan = [] if (direct_reply or speech_full) else orchestrator.detect_tool_plan(last_user_msg.content)
+        used_tool_label = None  # tool/MCP-tool executed this request (for learning patterns)
+        desktop_tool_used = False
         if direct_reply:
             await trace_hub.emit(title=f"Handled locally: {direct_reply.get('kind', 'life')}", stage="tool",
                                  status="completed", detail="life tracker / modes (no LLM needed)")
@@ -434,6 +439,14 @@ async def chat_stream(
                 except Exception:
                     pass
         elif len(tool_plan) > 1:
+            route_info.update({
+                "type": "route",
+                "mode": "offline_local",
+                "provider": "edith",
+                "model": "local tool",
+                "reason": "executed locally on this PC",
+            })
+            yield f"data: {json.dumps(route_info)}\n\n"
             step_lines: List[str] = []
             stopped_for_auth = False
             for idx, (tool_name, params) in enumerate(tool_plan, start=1):
@@ -465,6 +478,8 @@ async def chat_stream(
                     break
                 else:
                     step_lines.append(f"- ! {action_res.get('message', f'{tool_name} failed.')}")
+            used_tool_label = ", ".join(name for name, _ in tool_plan)
+            desktop_tool_used = True
             header = (
                 f"Boss, completed {len(step_lines)} of {len(tool_plan)} steps:"
                 if not stopped_for_auth
@@ -475,7 +490,17 @@ async def chat_stream(
             collected_chunks.append(multi_out)
 
         elif len(tool_plan) == 1:
+            route_info.update({
+                "type": "route",
+                "mode": "offline_local",
+                "provider": "edith",
+                "model": "local tool",
+                "reason": "executed locally on this PC",
+            })
+            yield f"data: {json.dumps(route_info)}\n\n"
             tool_name, params = tool_plan[0]
+            used_tool_label = tool_name
+            desktop_tool_used = True
             await trace_hub.emit(
                 title=f"Executing tool: {tool_name}",
                 stage="tool",
@@ -536,6 +561,20 @@ async def chat_stream(
                 yield f"data: {json.dumps({'type': 'token', 'content': msg})}\n\n"
                 collected_chunks.append(msg)
 
+            elif mcp_act == "direct_reply":
+                reply_text = str(mcp_plan.get("reply") or "").strip()
+                used_tool_label = str(mcp_plan.get("label") or "mcp_direct")
+                route_info.update({
+                    "type": "route",
+                    "mode": "offline_local",
+                    "provider": "edith",
+                    "model": "EDITH MCP",
+                    "reason": "fetched live from connected account",
+                })
+                yield f"data: {json.dumps(route_info)}\n\n"
+                yield f"data: {json.dumps({'type': 'token', 'content': reply_text})}\n\n"
+                collected_chunks.append(reply_text)
+
             elif mcp_act == "ask":
                 q_text = mcp_plan.get("question", "Could you clarify a bit more, Boss?")
                 yield f"data: {json.dumps({'type': 'token', 'content': q_text})}\n\n"
@@ -546,6 +585,7 @@ async def chat_stream(
                 sid = mcp_plan["server_id"]
                 tname = mcp_plan["tool_name"]
                 targs = mcp_plan.get("arguments") or {}
+                used_tool_label = f"{sid}.{tname}"
                 try:
                     mcp_res = await mcp_manager.call_tool(sid, tname, targs)
                     raw_out = str(mcp_res.get("output") or "Completed.")
@@ -581,6 +621,7 @@ async def chat_stream(
                         summary_messages,
                         temperature=0.3,
                         max_tokens=payload.max_tokens,
+                        prefer="online",
                     ):
                         if ev["type"] == "route":
                             route_info.update(ev)
@@ -658,8 +699,8 @@ async def chat_stream(
             if last_user_msg.role == "user":
                 import asyncio
                 asyncio.create_task(memory_extractor.auto_extract_and_persist(last_user_msg.content))
-                used_intent = tool_intent[0] if tool_intent else None
-                pat_mode = "desktop_tool" if tool_intent else used_mode
+                used_intent = used_tool_label
+                pat_mode = "desktop_tool" if desktop_tool_used else used_mode
                 asyncio.create_task(
                     continuous_learner.record_interaction_pattern(
                         prompt=last_user_msg.content,

@@ -4,13 +4,85 @@ Communicates directly with the local Ollama daemon via async HTTP streaming.
 """
 
 from __future__ import annotations
+import asyncio
 import json
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
 from typing import AsyncGenerator, List, Dict, Any, Optional
 import httpx
 from loguru import logger
 
 from edith.providers.base import BaseLLMProvider, ProviderUnavailable
 from edith.config import settings
+
+
+def find_ollama_executable() -> Optional[str]:
+    """Locates the Ollama CLI executable on PATH or default Windows install dir."""
+    found = shutil.which("ollama")
+    if found:
+        return found
+    if sys.platform == "win32":
+        local_app = os.environ.get("LOCALAPPDATA", "")
+        if local_app:
+            candidate = Path(local_app) / "Programs" / "Ollama" / "ollama.exe"
+            if candidate.is_file():
+                return str(candidate)
+    return None
+
+
+async def ensure_ollama_running(
+    base_url: str = "http://127.0.0.1:11434",
+    wait_seconds: float = 25.0,
+) -> bool:
+    """Starts the local Ollama daemon in the background if it is not already reachable."""
+    prov = OllamaProvider(base_url=base_url)
+    if await prov.is_available():
+        return True
+
+    exe = find_ollama_executable()
+    if not exe:
+        logger.info("Ollama executable not found; local model auto-start skipped.")
+        return False
+
+    env = os.environ.copy()
+    default_models_dir = Path("E:/DevTools/Ollama/models")
+    if not env.get("OLLAMA_MODELS") and default_models_dir.is_dir():
+        env["OLLAMA_MODELS"] = str(default_models_dir)
+
+    kwargs: Dict[str, Any] = {
+        "env": env,
+        "stdin": subprocess.DEVNULL,
+        "stdout": subprocess.DEVNULL,
+        "stderr": subprocess.DEVNULL,
+        "close_fds": True,
+    }
+    if sys.platform == "win32":
+        kwargs["creationflags"] = (
+            getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            | getattr(subprocess, "DETACHED_PROCESS", 0)
+        )
+    else:
+        kwargs["start_new_session"] = True
+
+    try:
+        logger.info(f"Starting local Ollama daemon ({exe})...")
+        subprocess.Popen([exe, "serve"], **kwargs)
+    except Exception as e:
+        logger.warning(f"Could not launch Ollama daemon: {e}")
+        return False
+
+    deadline = asyncio.get_running_loop().time() + max(0.0, wait_seconds)
+    while asyncio.get_running_loop().time() < deadline:
+        await asyncio.sleep(0.5)
+        if await prov.is_available():
+            logger.info("Local Ollama daemon is ready.")
+            return True
+
+    logger.warning(f"Ollama daemon did not respond within {wait_seconds:.0f}s.")
+    return False
 
 
 class OllamaProvider(BaseLLMProvider):

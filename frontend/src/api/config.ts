@@ -43,7 +43,7 @@ export function getWsUrl(): string {
   return base.replace(/^http:\/\//, 'ws://') + '/ws/events';
 }
 
-async function probeHealthUrl(baseUrl: string, timeoutMs = 1800): Promise<boolean> {
+async function probeHealthUrl(baseUrl: string, timeoutMs = 3500): Promise<boolean> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {

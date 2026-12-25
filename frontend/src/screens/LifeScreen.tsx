@@ -515,6 +515,10 @@ const TasksTab: React.FC = () => {
   const [status, setStatus] = useState<'pending' | 'overdue' | 'completed' | 'all'>('pending');
   const q = useQuery({queryKey: ['life', 'tasks', status], queryFn: () => lifeApi.tasks(status)});
   const [err, setErr] = useState<string | null>(null);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editTitle, setEditTitle] = useState('');
+  const [editPriority, setEditPriority] = useState<'low' | 'medium' | 'high' | 'critical'>('medium');
+
   const complete = async (id: string) => {
     try {
       await lifeApi.completeTask(id);
@@ -524,7 +528,33 @@ const TasksTab: React.FC = () => {
       setErr(errText(e));
     }
   };
-  const prColor = (p: string) => (p === 'urgent' ? Colors.red : p === 'high' ? Colors.amber : p === 'low' ? Colors.textMuted : Colors.cyan);
+  const startEdit = (t: {id: string; title: string; priority: string}) => {
+    if (editingId === t.id) {
+      setEditingId(null);
+      return;
+    }
+    setEditingId(t.id);
+    setEditTitle(t.title);
+    const pr = t.priority === 'low' || t.priority === 'high' || t.priority === 'critical' ? t.priority : 'medium';
+    setEditPriority(pr);
+  };
+  const saveEdit = async (id: string) => {
+    const clean = editTitle.trim();
+    if (!clean) {
+      setErr('Task title cannot be empty.');
+      return;
+    }
+    try {
+      setErr(null);
+      await lifeApi.updateTask(id, {title: clean, priority: editPriority});
+      setEditingId(null);
+      qc.invalidateQueries({queryKey: ['life']});
+      qc.invalidateQueries({queryKey: ['tasks']});
+    } catch (e) {
+      setErr(errText(e));
+    }
+  };
+  const prColor = (p: string) => (p === 'urgent' || p === 'critical' ? Colors.red : p === 'high' ? Colors.amber : p === 'low' ? Colors.textMuted : Colors.cyan);
   const now = Date.now();
   return (
     <View style={styles.stack}>
@@ -540,6 +570,7 @@ const TasksTab: React.FC = () => {
         {(q.data?.tasks || []).map(t => {
           const due = t.due_date ? new Date(t.due_date).getTime() : 0;
           const overdue = t.status !== 'completed' && due && due < now;
+          const isEditing = editingId === t.id;
           return (
             <View key={t.id} style={kitStyles.listRow}>
               <Pressable
@@ -556,16 +587,33 @@ const TasksTab: React.FC = () => {
                 )}
               </Pressable>
               <View style={{flex: 1, minWidth: 0}}>
-                <Text
-                  style={[kitStyles.rowTitle, t.status === 'completed' && {textDecorationLine: 'line-through', color: Colors.textMuted}]}
-                  numberOfLines={2}>
-                  {t.title}
-                </Text>
-                <Text style={[kitStyles.rowSub, overdue ? {color: Colors.red} : null]}>
-                  {t.due_date ? `${overdue ? 'Overdue · ' : 'Due '}${shortDateTime(t.due_date)}` : 'No due date'}
-                </Text>
+                {isEditing ? (
+                  <View style={styles.stack}>
+                    <Field value={editTitle} onChangeText={setEditTitle} placeholder="Task title" onSubmitEditing={() => saveEdit(t.id)} />
+                    <View style={kitStyles.row}>
+                      {(['low', 'medium', 'high', 'critical'] as const).map(p => (
+                        <Chip key={p} label={p} active={editPriority === p} color={prColor(p)} onPress={() => setEditPriority(p)} />
+                      ))}
+                      <Btn label="Save" icon={<Check size={13} color={Colors.textOnAccent} />} onPress={() => saveEdit(t.id)} />
+                    </View>
+                  </View>
+                ) : (
+                  <>
+                    <Text
+                      style={[kitStyles.rowTitle, t.status === 'completed' && {textDecorationLine: 'line-through', color: Colors.textMuted}]}
+                      numberOfLines={2}>
+                      {t.title}
+                    </Text>
+                    <Text style={[kitStyles.rowSub, overdue ? {color: Colors.red} : null]}>
+                      {t.due_date ? `${overdue ? 'Overdue · ' : 'Due '}${shortDateTime(t.due_date)}` : 'No due date'}
+                    </Text>
+                  </>
+                )}
               </View>
-              <Chip label={t.priority} color={prColor(t.priority)} />
+              {!isEditing && <Chip label={t.priority} color={prColor(t.priority)} />}
+              <IconBtn label="Edit task" onPress={() => startEdit(t)}>
+                <Pencil size={15} color={isEditing ? Colors.teal : Colors.textMuted} />
+              </IconBtn>
             </View>
           );
         })}

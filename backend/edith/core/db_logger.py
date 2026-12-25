@@ -7,8 +7,8 @@ into the `system_logs` table in data/edith.db.
 from __future__ import annotations
 import sqlite3
 import uuid
-from datetime import datetime
 
+from edith.core.timeutils import utc_now_naive
 from edith.memory.database import db_full_path
 
 
@@ -53,7 +53,7 @@ def db_log_sink(message) -> None:
                     source[:120],
                     text,
                     details,
-                    datetime.utcnow().isoformat(sep=" "),
+                    utc_now_naive().isoformat(sep=" "),
                 ),
             )
     except Exception:

@@ -73,6 +73,28 @@ data/backups/
 data/ocr/
 data/sentry/
 data/screenshots/
+data/training/
+data/voice_settings.json
+data/triggers.json
+data/features.json
+data/wake_words.json
 backend/data/chroma/
 backend/data/training/
+
+# Frontend / Mobile / Native build & local caches
+.expo/
+frontend/.expo/
+frontend/android/local.properties
+frontend/android/.gradle/
+frontend/android/build/
+frontend/android/app/build/
+frontend/android/app/.cxx/
+frontend/windows/x64/
+
+# Editor & OS junk
 .vscode/settings.json
+.idea/
+.DS_Store
+Thumbs.db
+*.tmp
+*.bak

@@ -58,7 +58,7 @@
     "schedule_days": [],
     "enabled": true,
     "created_at": "2026-12-11T02:09:47",
-    "last_run": null,
-    "last_status": null
+    "last_run": "2026-12-25T22:25:21",
+    "last_status": "completed"
   }
 ]

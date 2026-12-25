@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from loguru import logger
 
+from edith.core.timeutils import utc_now_naive
 from edith.security.permissions import ActionRiskTier
 from edith.tools.base import BaseTool, ToolExecutionResult
 
@@ -51,7 +52,7 @@ async def sync_task_to_google_calendar(
         from edith.mcp.manager import mcp_manager
         if mcp_manager._server_status.get("google-calendar") != "connected":
             return None
-        start_dt = due_date or (datetime.utcnow() + timedelta(hours=1))
+        start_dt = due_date or (utc_now_naive() + timedelta(hours=1))
         end_dt = start_dt + timedelta(minutes=30)
         res = await mcp_manager.call_tool(
             server_id="google-calendar",
@@ -76,7 +77,7 @@ async def fetch_google_calendar_events(max_days: int = 7) -> str:
         from edith.mcp.manager import mcp_manager
         if mcp_manager._server_status.get("google-calendar") != "connected":
             return ""
-        now = datetime.utcnow()
+        now = utc_now_naive()
         res = await mcp_manager.call_tool(
             server_id="google-calendar",
             tool_name="list-events",
@@ -118,7 +119,7 @@ class ManageTasksTool(BaseTool):
         if not due_hint:
             return None
         low = due_hint.lower().strip()
-        now = datetime.utcnow()
+        now = utc_now_naive()
         if low == "today":
             return now.replace(hour=18, minute=0, second=0, microsecond=0)
         if low == "tomorrow":
@@ -191,7 +192,7 @@ class ManageTasksTool(BaseTool):
                 if status in ("pending", "in_progress", "completed", "cancelled"):
                     match.status = status
                     if status == "completed":
-                        match.completed_at = datetime.utcnow()
+                        match.completed_at = utc_now_naive()
                 if priority in ("low", "medium", "high", "urgent"):
                     match.priority = priority
                 await db.commit()
@@ -249,7 +250,7 @@ class ManageTasksTool(BaseTool):
             elif act == "remind":
                 msg = (title or "Scheduled reminder").strip()
                 mins = reminder_minutes if reminder_minutes and reminder_minutes > 0 else 15
-                trigger = datetime.utcnow() + timedelta(minutes=mins)
+                trigger = utc_now_naive() + timedelta(minutes=mins)
                 rem = Reminder(message=msg, trigger_at=trigger)
                 db.add(rem)
                 await db.commit()

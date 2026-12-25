@@ -1,5 +1,5 @@
 export type NavSection = 'dashboard' | 'life' | 'agents' | 'builder' | 'consumption';
-export type BuilderSubTab = 'modes' | 'desktop' | 'routines' | 'workspaces' | 'mcp' | 'productivity' | 'mouse';
+export type BuilderSubTab = 'modes' | 'desktop' | 'routines' | 'triggers' | 'workspaces' | 'mcp' | 'productivity' | 'mouse';
 export type ConsumptionSubTab = 'system' | 'settings' | 'memory' | 'database' | 'security';
 
 export type RoutingMode = 'auto' | 'offline' | 'online';
@@ -222,9 +222,18 @@ export interface VoicePackInfo {
   description: string;
 }
 
+export type SttProvider = 'auto' | 'groq' | 'local';
+export type LocalSttModel = 'tiny.en' | 'base.en' | 'small.en';
+export type TtsEngine = 'device' | 'neural';
+
 export interface VoicePacksResponse {
   active_voice: string;
   rate: number;
+  stt_provider?: SttProvider;
+  local_stt_model?: LocalSttModel;
+  tts_engine?: TtsEngine;
+  groq_stt_available?: boolean;
+  groq_stt_model?: string;
   packs: VoicePackInfo[];
 }
 
@@ -327,6 +336,13 @@ export interface DashboardOverview {
   usage: {
     series: {label: string; value: number}[];
     tokens_total: number;
+    tokens_today?: number;
+    messages_today?: number;
+    tokens_local?: number;
+    tokens_cloud?: number;
+    local_messages?: number;
+    cloud_messages?: number;
+    avg_tokens_per_msg?: number;
     tokens_delta: string;
     tasks_total: number;
     tasks_completed: number;

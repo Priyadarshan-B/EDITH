@@ -15,15 +15,23 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 from loguru import logger
 
+from edith.config import find_project_root
+
 _ENV_VAR_PATTERN = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
-_DOTENV_PATH = Path(".env")
+_DOTENV_PATH = find_project_root() / ".env"
 
 
 class MCPManager:
     """Manages configured MCP servers, tool discovery, and tool execution."""
 
-    def __init__(self, config_path: str = "config/mcp_servers.json"):
-        self.config_path = Path(config_path)
+    def __init__(self, config_path: Optional[str] = None):
+        # Resolve against the project root so MCP works no matter what the
+        # current working directory is (service installs, alternate launchers).
+        self.config_path = (
+            Path(config_path)
+            if config_path
+            else find_project_root() / "config" / "mcp_servers.json"
+        )
         self._servers: Dict[str, Dict[str, Any]] = {}
         self._discovered_tools: Dict[str, List[Dict[str, Any]]] = {}
         self._server_status: Dict[str, str] = {}
@@ -96,6 +104,24 @@ class MCPManager:
                 env[k] = expanded
         return env
 
+    @staticmethod
+    def _tool_to_dict(t: Any) -> Dict[str, Any]:
+        """Maps an SDK Tool object to a plain dict, tolerating both the
+        pythonic ``input_schema`` attribute and the wire alias ``inputSchema``.
+
+        Reading the wrong attribute silently yields an empty schema, which
+        starves the chat MCP router (and argument validation) of parameter
+        information — the root cause of bogus "Invalid arguments" calls.
+        """
+        schema = getattr(t, "input_schema", None)
+        if not schema:
+            schema = getattr(t, "inputSchema", None)
+        return {
+            "name": getattr(t, "name", "") or "",
+            "description": getattr(t, "description", "") or "",
+            "input_schema": schema or {},
+        }
+
     async def discover_server_tools(self, server_id: str) -> List[Dict[str, Any]]:
         """Connects briefly to an MCP stdio server to verify health & list its tools."""
         srv = self._servers.get(server_id)
@@ -125,16 +151,9 @@ class MCPManager:
                     async with ClientSession(read_stream, write_stream) as session:
                         await session.initialize()
                         tools_res = await session.list_tools()
-                        return [
-                            {
-                                "name": t.name,
-                                "description": t.description or "",
-                                "input_schema": t.inputSchema if hasattr(t, "inputSchema") else {},
-                            }
-                            for t in tools_res.tools
-                        ]
+                        return [self._tool_to_dict(t) for t in tools_res.tools]
 
-            tools_list = await asyncio.wait_for(_probe(), timeout=30.0)
+            tools_list = await asyncio.wait_for(_probe(), timeout=60.0)
             self._discovered_tools[server_id] = tools_list
             self._server_status[server_id] = "connected"
             self._server_errors[server_id] = None
@@ -142,13 +161,14 @@ class MCPManager:
             return tools_list
         except asyncio.TimeoutError:
             self._server_status[server_id] = "error"
-            self._server_errors[server_id] = "Timed out after 30s during MCP handshake"
-            logger.warning(f"MCP '{server_id}' discovery timed out after 30s.")
+            self._server_errors[server_id] = "Timed out after 60s during MCP handshake"
+            logger.warning(f"MCP '{server_id}' discovery timed out after 60s.")
             return []
         except Exception as e:
+            detail = self._describe_exception(e)
             self._server_status[server_id] = "error"
-            self._server_errors[server_id] = str(e)
-            logger.warning(f"MCP '{server_id}' discovery error: {e}")
+            self._server_errors[server_id] = detail
+            logger.warning(f"MCP '{server_id}' discovery error: {detail}")
             return []
 
     async def initialize_enabled_servers(self):
@@ -254,11 +274,126 @@ class MCPManager:
         await self.discover_server_tools(clean_id)
         return self.get_server_info(clean_id)
 
+    # ---- argument hygiene ---------------------------------------------------
+
+    @staticmethod
+    def _coerce_value(value: Any, jschema: Dict[str, Any]) -> Any:
+        """Best-effort coercion of a value towards the schema's declared type.
+
+        Router models and UI forms frequently send numbers as strings ("20"
+        instead of 20) or booleans as "true"; strict MCP servers then reject the
+        whole call with a bare "Invalid arguments" error. Coercing here keeps
+        those calls working.
+        """
+        t = (jschema or {}).get("type")
+        if t == "string" and value is not None and not isinstance(value, str):
+            return str(value)
+        if t in ("integer", "number") and isinstance(value, str):
+            try:
+                return int(value.strip()) if t == "integer" else float(value.strip())
+            except ValueError:
+                return value
+        if t == "boolean" and isinstance(value, str):
+            low = value.strip().lower()
+            if low in ("true", "1", "yes"):
+                return True
+            if low in ("false", "0", "no"):
+                return False
+        if t in ("array", "object") and isinstance(value, str):
+            try:
+                parsed = json.loads(value)
+            except Exception:
+                return value
+            if t == "array" and isinstance(parsed, list):
+                return parsed
+            if t == "object" and isinstance(parsed, dict):
+                return parsed
+        return value
+
+    def _sanitize_arguments(
+        self, server_id: str, tool_name: str, arguments: Dict[str, Any]
+    ) -> "tuple[Dict[str, Any], List[str]]":
+        """Aligns arguments with the discovered tool schema.
+
+        Returns ``(clean_args, missing_required)``. Unknown keys are dropped
+        (schema-strict servers reject them) and values are coerced to the
+        declared JSON-schema types. Required keys with no usable value are
+        reported so the caller can fail with a helpful message instead of a
+        server-side "Invalid arguments".
+        """
+        tool = next(
+            (t for t in self._discovered_tools.get(server_id, []) if t["name"] == tool_name),
+            None,
+        )
+        if not tool:
+            return arguments, []
+        schema = tool.get("input_schema") or {}
+        props = schema.get("properties") or {}
+        if not props:
+            return arguments, []
+        required = schema.get("required") or []
+
+        clean: Dict[str, Any] = {}
+        for key, value in arguments.items():
+            if key not in props:
+                logger.debug(f"MCP {server_id}.{tool_name}: dropping unknown argument '{key}'")
+                continue
+            clean[key] = self._coerce_value(value, props[key] or {})
+
+        missing: List[str] = []
+        for key in required:
+            value = clean.get(key)
+            if value is None or value == "":
+                if isinstance(props.get(key), dict) and "default" in props[key]:
+                    clean[key] = props[key]["default"]
+                else:
+                    missing.append(key)
+        return clean, missing
+
+    # ---- error reporting ----------------------------------------------------
+
+    @staticmethod
+    def _describe_exception(exc: BaseException) -> str:
+        """Flattens ExceptionGroup / TaskGroup wrappers into a readable message.
+
+        The MCP SDK reports child-process failures as "unhandled errors in a
+        TaskGroup (1 sub-exception)", which hides the real cause (e.g. a Node
+        module error). This walks the group and the cause chain and keeps the
+        distinct messages.
+        """
+        parts: List[str] = []
+
+        def walk(e: BaseException, depth: int = 0) -> None:
+            if depth > 6 or len(parts) >= 4:
+                return
+            subs = getattr(e, "exceptions", None)
+            if subs:
+                for sub in subs:
+                    walk(sub, depth + 1)
+                return
+            msg = str(e).strip()
+            if msg and msg not in parts:
+                parts.append(msg)
+            cause = e.__cause__ or e.__context__
+            if cause is not None and cause is not e:
+                walk(cause, depth + 1)
+
+        walk(exc)
+        joined = " | ".join(parts) if parts else repr(exc)
+        return joined[:600]
+
     async def call_tool(self, server_id: str, tool_name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
         """Executes a tool on the specified MCP server via ClientSession."""
         srv = self._servers.get(server_id)
         if not srv:
             raise ValueError(f"Unknown MCP server: {server_id}")
+
+        clean_args, missing = self._sanitize_arguments(server_id, tool_name, arguments)
+        if missing:
+            raise ValueError(
+                f"Tool '{tool_name}' on '{server_id}' is missing required "
+                f"argument(s): {', '.join(missing)}"
+            )
 
         from mcp import ClientSession, StdioServerParameters
         from mcp.client.stdio import stdio_client
@@ -269,22 +404,27 @@ class MCPManager:
             args=self._resolve_args(srv),
             env=self._build_env(srv),
         )
-        async with stdio_client(params) as (read_stream, write_stream):
-            async with ClientSession(read_stream, write_stream) as session:
-                await session.initialize()
-                result = await session.call_tool(tool_name, arguments=arguments)
-                texts = []
-                for item in getattr(result, "content", []) or []:
-                    if hasattr(item, "text") and item.text:
-                        texts.append(item.text)
-                    else:
-                        texts.append(str(item))
-                return {
-                    "server_id": server_id,
-                    "tool_name": tool_name,
-                    "is_error": bool(getattr(result, "isError", False)),
-                    "output": "\n".join(texts) if texts else "Completed.",
-                }
+        try:
+            async with stdio_client(params) as (read_stream, write_stream):
+                async with ClientSession(read_stream, write_stream) as session:
+                    await session.initialize()
+                    result = await session.call_tool(tool_name, arguments=clean_args)
+        except ValueError:
+            raise
+        except Exception as e:
+            raise ValueError(self._describe_exception(e)) from e
+        texts = []
+        for item in getattr(result, "content", []) or []:
+            if hasattr(item, "text") and item.text:
+                texts.append(item.text)
+            else:
+                texts.append(str(item))
+        return {
+            "server_id": server_id,
+            "tool_name": tool_name,
+            "is_error": bool(getattr(result, "isError", False)),
+            "output": "\n".join(texts) if texts else "Completed.",
+        }
 
     def get_server_info(self, server_id: str) -> Dict[str, Any]:
         srv = self._servers[server_id]

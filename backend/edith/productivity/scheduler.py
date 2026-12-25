@@ -12,6 +12,7 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.date import DateTrigger
 from sqlalchemy import select
 
+from edith.core.timeutils import utc_now_naive
 from edith.memory.database import get_async_session
 from edith.memory.models import Reminder, Task
 from edith.productivity.notifications import toast_notifier
@@ -64,7 +65,7 @@ class EdithScheduler:
                     if reminder.recurrence_rule:
                         from edith.life.services import next_recurrence
                         nxt = next_recurrence(reminder.trigger_at, reminder.recurrence_rule)
-                        while nxt and nxt <= datetime.utcnow():
+                        while nxt and nxt <= utc_now_naive():
                             nxt = next_recurrence(nxt, reminder.recurrence_rule)
                         if nxt:
                             next_rem = Reminder(task_id=reminder.task_id, message=reminder.message,
@@ -107,7 +108,7 @@ class EdithScheduler:
             trigger_at = trigger_at.astimezone(timezone.utc).replace(tzinfo=None)
 
         # If trigger time is in the past, fire immediately
-        now = datetime.utcnow()
+        now = utc_now_naive()
         if trigger_at <= now:
             asyncio.create_task(self._on_reminder_triggered(reminder_id, message, task_title))
             return True
@@ -144,7 +145,7 @@ class EdithScheduler:
         """Scans database on startup and enqueues future reminders."""
         try:
             async with get_async_session() as session:
-                now = datetime.utcnow()
+                now = utc_now_naive()
                 stmt = select(Reminder).where(
                     Reminder.is_acknowledged == False,
                     Reminder.trigger_at > now,

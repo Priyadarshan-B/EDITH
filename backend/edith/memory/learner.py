@@ -6,6 +6,7 @@ Extracts high-quality interactions, compiles instruction datasets, and manages l
 from __future__ import annotations
 import os
 import json
+import sqlite3
 import time
 from datetime import datetime
 from pathlib import Path
@@ -13,7 +14,8 @@ from typing import List, Dict, Any, Optional
 from loguru import logger
 from sqlalchemy import select, desc
 
-from edith.memory.database import AsyncSessionLocal
+from edith.core.timeutils import utc_now_naive
+from edith.memory.database import AsyncSessionLocal, db_full_path
 from edith.memory.models import Message, Conversation, UserFact
 
 
@@ -31,7 +33,94 @@ class ContinuousLearner:
         self.is_training = False
         self.total_pairs = 0
         self.last_trained_at: Optional[str] = None
+        self._ensure_training_table()
+        self._migrate_json_to_db()
         self._load_state()
+
+    def _db_conn(self) -> sqlite3.Connection:
+        con = sqlite3.connect(str(db_full_path), timeout=10)
+        con.row_factory = sqlite3.Row
+        return con
+
+    def _ensure_training_table(self) -> None:
+        try:
+            with self._db_conn() as con:
+                con.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS training_logs (
+                        id TEXT PRIMARY KEY,
+                        kind TEXT NOT NULL,
+                        title TEXT,
+                        details TEXT,
+                        category TEXT,
+                        prompt TEXT,
+                        intent_or_tool TEXT,
+                        source_mode TEXT,
+                        model_used TEXT,
+                        learned_summary TEXT,
+                        confidence REAL DEFAULT 0.9,
+                        trained INTEGER NOT NULL DEFAULT 0,
+                        timestamp_label TEXT,
+                        created_at TEXT NOT NULL
+                    )
+                    """
+                )
+                con.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_training_logs_kind_created ON training_logs (kind, created_at)"
+                )
+        except Exception as e:
+            logger.warning(f"Could not ensure training_logs table: {e}")
+
+    def _migrate_json_to_db(self) -> None:
+        """Move any legacy JSON entries from human_logs.json / command_patterns.json into SQLite."""
+        try:
+            now_iso = utc_now_naive().isoformat()
+            with self._db_conn() as con:
+                if self.logs_file.exists():
+                    raw = json.loads(self.logs_file.read_text(encoding="utf-8") or "[]")
+                    if isinstance(raw, list) and raw:
+                        for item in raw:
+                            con.execute(
+                                """
+                                INSERT OR IGNORE INTO training_logs
+                                (id, kind, title, details, category, trained, timestamp_label, created_at)
+                                VALUES (?, 'human_log', ?, ?, ?, 0, ?, ?)
+                                """,
+                                (
+                                    str(item.get("id") or f"log_{int(time.time()*1000)}"),
+                                    item.get("title"),
+                                    item.get("details"),
+                                    item.get("category") or "learned",
+                                    item.get("timestamp"),
+                                    now_iso,
+                                ),
+                            )
+                        self.logs_file.write_text("[]", encoding="utf-8")
+                if self.patterns_file.exists():
+                    raw_p = json.loads(self.patterns_file.read_text(encoding="utf-8") or "[]")
+                    if isinstance(raw_p, list) and raw_p:
+                        for item in raw_p:
+                            con.execute(
+                                """
+                                INSERT OR IGNORE INTO training_logs
+                                (id, kind, prompt, intent_or_tool, source_mode, model_used, learned_summary, confidence, trained, timestamp_label, created_at)
+                                VALUES (?, 'command_pattern', ?, ?, ?, ?, ?, ?, 0, ?, ?)
+                                """,
+                                (
+                                    str(item.get("id") or f"pat_{int(time.time()*1000)}"),
+                                    item.get("prompt"),
+                                    item.get("intent_or_tool"),
+                                    item.get("source_mode"),
+                                    item.get("model_used"),
+                                    item.get("learned_summary"),
+                                    float(item.get("confidence") or 0.9),
+                                    item.get("timestamp"),
+                                    now_iso,
+                                ),
+                            )
+                        self.patterns_file.write_text("[]", encoding="utf-8")
+        except Exception as e:
+            logger.warning(f"Legacy training JSON migration skipped: {e}")
 
     def _load_state(self):
         try:
@@ -51,7 +140,7 @@ class ContinuousLearner:
                 "total_pairs": self.total_pairs,
                 "last_trained_at": self.last_trained_at,
                 "is_training": self.is_training,
-                "updated_at": datetime.utcnow().isoformat(),
+                "updated_at": utc_now_naive().isoformat(),
             }
             with open(self.status_file, "w", encoding="utf-8") as f:
                 json.dump(data, f, indent=2)
@@ -59,31 +148,48 @@ class ContinuousLearner:
             logger.error(f"Could not save continuous learning state: {e}")
 
     def append_human_log(self, title: str, details: str, category: str = "learned"):
-        """Logs a friendly human-readable milestone in the learner timeline."""
-        logs = self.get_human_logs()
-        new_entry = {
-            "id": f"log_{int(time.time()*1000)}",
-            "title": title,
-            "details": details,
-            "category": category,  # learned, synced, system, optimized
-            "timestamp": datetime.now().strftime("%Y-%m-%d %I:%M %p"),
-        }
-        logs.insert(0, new_entry)
-        # Retain last 50 entries
-        logs = logs[:50]
+        """Logs a friendly human-readable milestone into the SQLite training_logs table."""
+        entry_id = f"log_{int(time.time() * 1000)}_{os.getpid()}"
+        ts_label = datetime.now().strftime("%Y-%m-%d %I:%M %p")
         try:
-            with open(self.logs_file, "w", encoding="utf-8") as f:
-                json.dump(logs, f, indent=2)
+            with self._db_conn() as con:
+                con.execute(
+                    """
+                    INSERT OR REPLACE INTO training_logs
+                    (id, kind, title, details, category, trained, timestamp_label, created_at)
+                    VALUES (?, 'human_log', ?, ?, ?, 0, ?, ?)
+                    """,
+                    (entry_id, title, details, category, ts_label, utc_now_naive().isoformat()),
+                )
         except Exception as e:
-            logger.warning(f"Could not save human logs: {e}")
+            logger.warning(f"Could not save human log to DB: {e}")
 
     def get_command_patterns(self) -> List[Dict[str, Any]]:
-        """Returns learned command & knowledge patterns fused from offline and online LLMs."""
-        if not self.patterns_file.exists():
-            return []
+        """Returns learned command & knowledge patterns from SQLite training_logs."""
         try:
-            with open(self.patterns_file, "r", encoding="utf-8") as f:
-                return json.load(f)
+            with self._db_conn() as con:
+                rows = con.execute(
+                    """
+                    SELECT id, prompt, intent_or_tool, source_mode, model_used, learned_summary, confidence, timestamp_label
+                    FROM training_logs
+                    WHERE kind = 'command_pattern'
+                    ORDER BY created_at DESC, rowid DESC
+                    LIMIT 120
+                    """
+                ).fetchall()
+            return [
+                {
+                    "id": r["id"],
+                    "prompt": r["prompt"] or "",
+                    "intent_or_tool": r["intent_or_tool"] or "assistant_chat",
+                    "source_mode": r["source_mode"] or "offline_local",
+                    "model_used": r["model_used"] or "",
+                    "learned_summary": r["learned_summary"] or "",
+                    "confidence": r["confidence"] if r["confidence"] is not None else 0.9,
+                    "timestamp": r["timestamp_label"] or "",
+                }
+                for r in rows
+            ]
         except Exception:
             return []
 
@@ -105,8 +211,8 @@ class ContinuousLearner:
         intent_or_tool: Optional[str] = None,
     ):
         """
-        Records every command/query and fuses knowledge from both offline local LLMs
-        and online cloud LLMs into EDITH's local training dataset + vector memory.
+        Records every command/query into SQLite training_logs and fuses knowledge
+        from both offline local LLMs and online cloud LLMs into EDITH's vector memory.
         """
         if not self.enabled or not prompt.strip() or not response.strip():
             return
@@ -114,25 +220,32 @@ class ContinuousLearner:
             return
 
         clean_summary = " ".join(response.strip().split())[:220]
-        entry = {
-            "id": f"pat_{int(time.time() * 1000)}",
-            "prompt": prompt.strip()[:220],
-            "intent_or_tool": intent_or_tool or ("world_knowledge" if source_mode == "online_cloud" else "assistant_chat"),
-            "source_mode": source_mode,  # offline_local, online_cloud, desktop_tool
-            "model_used": model_used,
-            "learned_summary": clean_summary,
-            "confidence": 0.95 if source_mode == "desktop_tool" else 0.9,
-            "timestamp": datetime.now().strftime("%Y-%m-%d %I:%M:%S %p"),
-        }
-
-        patterns = self.get_command_patterns()
-        patterns.insert(0, entry)
-        patterns = patterns[:120]
+        entry_id = f"pat_{int(time.time() * 1000)}"
+        intent = intent_or_tool or ("world_knowledge" if source_mode == "online_cloud" else "assistant_chat")
+        conf = 0.95 if source_mode == "desktop_tool" else 0.9
+        ts_label = datetime.now().strftime("%Y-%m-%d %I:%M:%S %p")
         try:
-            with open(self.patterns_file, "w", encoding="utf-8") as f:
-                json.dump(patterns, f, indent=2)
+            with self._db_conn() as con:
+                con.execute(
+                    """
+                    INSERT OR REPLACE INTO training_logs
+                    (id, kind, prompt, intent_or_tool, source_mode, model_used, learned_summary, confidence, trained, timestamp_label, created_at)
+                    VALUES (?, 'command_pattern', ?, ?, ?, ?, ?, ?, 0, ?, ?)
+                    """,
+                    (
+                        entry_id,
+                        prompt.strip()[:220],
+                        intent,
+                        source_mode,
+                        model_used,
+                        clean_summary,
+                        conf,
+                        ts_label,
+                        utc_now_naive().isoformat(),
+                    ),
+                )
         except Exception as e:
-            logger.warning(f"Failed to save command patterns: {e}")
+            logger.warning(f"Failed to save command pattern to DB: {e}")
 
         # Append pair to JSONL fine-tuning dataset for local Ollama personalization
         try:
@@ -169,7 +282,7 @@ class ContinuousLearner:
             try:
                 from edith.memory.vector_store import vector_store
                 await vector_store.add_fact(
-                    fact_id=entry["id"],
+                    fact_id=entry_id,
                     content=f"Q: {prompt.strip()[:160]} -> A: {clean_summary}",
                     category=f"learned_{source_mode}",
                     confidence=0.85,
@@ -178,37 +291,38 @@ class ContinuousLearner:
                 pass
 
     def get_human_logs(self) -> List[Dict[str, Any]]:
-        """Returns human-readable learning history."""
-        if not self.logs_file.exists():
-            # Seed initial friendly logs
-            initial = [
-                {
-                    "id": "log_init_1",
-                    "title": "Continuous Learning Engine Initialized",
-                    "details": "EDITH is actively observing your workflow, preferred apps, and commands to personalize local offline intelligence.",
-                    "category": "system",
-                    "timestamp": datetime.now().strftime("%Y-%m-%d %I:%M %p"),
-                },
-                {
-                    "id": "log_init_2",
-                    "title": "Operator Preferences Synchronized",
-                    "details": "Operator address protocol locked to 'Boss' (never 'Sir') with natural female vocalization profile.",
-                    "category": "learned",
-                    "timestamp": datetime.now().strftime("%Y-%m-%d %I:%M %p"),
-                }
-            ]
-            try:
-                with open(self.logs_file, "w", encoding="utf-8") as f:
-                    json.dump(initial, f, indent=2)
-            except Exception:
-                pass
-            return initial
-
+        """Returns human-readable learning history from SQLite training_logs."""
         try:
-            with open(self.logs_file, "r", encoding="utf-8") as f:
-                return json.load(f)
+            with self._db_conn() as con:
+                rows = con.execute(
+                    """
+                    SELECT id, title, details, category, timestamp_label
+                    FROM training_logs
+                    WHERE kind = 'human_log'
+                    ORDER BY created_at DESC, rowid DESC
+                    LIMIT 50
+                    """
+                ).fetchall()
+            if rows:
+                return [
+                    {
+                        "id": r["id"],
+                        "title": r["title"] or "",
+                        "details": r["details"] or "",
+                        "category": r["category"] or "learned",
+                        "timestamp": r["timestamp_label"] or "",
+                    }
+                    for r in rows
+                ]
         except Exception:
-            return []
+            pass
+        # Seed initial friendly log into DB if empty
+        self.append_human_log(
+            title="Continuous Learning Engine Initialized",
+            details="EDITH is actively observing your workflow, preferred apps, and commands to personalize local offline intelligence.",
+            category="system",
+        )
+        return self.get_human_logs()
 
     def set_enabled(self, enabled: bool) -> bool:
         """Toggles continuous learning on/off."""
@@ -345,10 +459,22 @@ class ContinuousLearner:
             self.is_training = False
             self._save_state()
 
+            # Mark all DB training_logs as trained and clear staging JSON/JSONL files
+            try:
+                with self._db_conn() as con:
+                    con.execute("UPDATE training_logs SET trained = 1 WHERE trained = 0")
+                for p in (self.logs_file, self.patterns_file):
+                    if p.exists():
+                        p.write_text("[]", encoding="utf-8")
+                if self.dataset_file.exists():
+                    self.dataset_file.write_text("", encoding="utf-8")
+            except Exception as e:
+                logger.warning(f"Post-training file cleanup notice: {e}")
+
             # Human-readable progress log
             summary = (
-                f"Compiled {pairs_count} interaction pairs and verified habits into your personal dataset. "
-                f"Personalized offline model definition updated at '{modelfile_path}'."
+                f"Compiled {pairs_count} interaction pairs and verified habits into DB. "
+                f"Cleared staging files and updated '{modelfile_path}'."
             )
             self.append_human_log(
                 title=f"Personalization Cycle Completed ({pairs_count} Pairs)",

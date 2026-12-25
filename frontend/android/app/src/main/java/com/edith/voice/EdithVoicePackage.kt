@@ -7,7 +7,7 @@ import com.facebook.react.uimanager.ViewManager
 
 class EdithVoicePackage : ReactPackage {
     override fun createNativeModules(reactContext: ReactApplicationContext): List<NativeModule> =
-        listOf(EdithVoiceModule(reactContext))
+        listOf(EdithVoiceModule(reactContext), EdithNotifyModule(reactContext))
 
     override fun createViewManagers(reactContext: ReactApplicationContext): List<ViewManager<*, *>> =
         emptyList()

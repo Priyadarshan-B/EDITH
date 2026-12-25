@@ -346,6 +346,37 @@ async def complete_task(task_id: str):
     return t
 
 
+class TaskUpdateIn(BaseModel):
+    title: Optional[str] = Field(None, min_length=1, max_length=240)
+    priority: Optional[str] = Field(None, pattern="^(low|medium|high|critical)$")
+    status: Optional[str] = Field(None, pattern="^(pending|in_progress|completed|cancelled)$")
+    due_date: Optional[str] = None
+
+
+@router.patch("/tasks/{task_id}")
+async def update_task(task_id: str, body: TaskUpdateIn):
+    due_dt = None
+    clear_due = False
+    if body.due_date == "":
+        clear_due = True
+    elif body.due_date:
+        try:
+            due_dt = datetime.fromisoformat(body.due_date)
+        except Exception:
+            raise HTTPException(400, "Invalid due_date ISO format")
+    t = await S.update_task(
+        task_id,
+        title=body.title,
+        priority=body.priority,
+        status=body.status,
+        due_date=due_dt,
+        clear_due=clear_due,
+    )
+    if not t:
+        raise HTTPException(404, "Task not found")
+    return t
+
+
 # ----------------------------------------------------------------- memory
 
 class MemoryIn(BaseModel):

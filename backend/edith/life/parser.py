@@ -456,6 +456,21 @@ def convert_units(qty: float, from_unit: Optional[str], to_unit: str) -> float:
     return qty
 
 
+# Content-operation context that must never be parsed as a reading log:
+# "mark as read", "mark them read", "mark unread", "read receipts", or email /
+# inbox / message / clipboard / screen nouns anywhere near "read" (e.g. the
+# desktop commands "read my emails", "read my clipboard"). Without this guard,
+# the voice command "mark emails from 23, 24 and 25th December as read"
+# matched the Reading habit and logged the date number as pages read
+# (observed 2026-12-25).
+_EMAIL_CONTEXT_RE = re.compile(
+    r"\b(emails?|gmails?|inboxes?|mails?|messages?|notifications?|labels?|unread|clipboards?|screenshots?|screens?)\b"
+    r"|\bmark\w*\b[^.;?!]{0,40}\bread\b"
+    r"|\bread\b[^.;?!]{0,20}\breceipts?\b"
+)
+_READ_TRIGGER_WORDS = {"read", "reading"}
+
+
 def parse_habit_log(text: str, known_habits: Optional[List[Dict[str, Any]]] = None) -> Optional[Dict[str, Any]]:
     """
     "Studied for 2 hours" -> {"habit": "Study", "amount": 2, "unit": "hours"}
@@ -472,14 +487,16 @@ def parse_habit_log(text: str, known_habits: Optional[List[Dict[str, Any]]] = No
     for h in known_habits or []:
         words = [h["name"].lower()] + [k.strip().lower() for k in (h.get("keywords") or "").split(",") if k.strip()]
         if any(w and re.search(rf"\b{re.escape(w)}\b", low) for w in words):
+            if _EMAIL_CONTEXT_RE.search(low) and _READ_TRIGGER_WORDS & set(words):
+                continue  # "mark as read"-style email command, not a reading log
             qty, unit = _qty_unit(low)
             amount = convert_units(qty, unit, h["unit"]) if qty is not None else (1.0 if h["unit"] == "times" else None)
             return {"habit": h["name"], "amount": amount, "unit": h["unit"], "known": True}
 
     for name, unit, target, rx in HABIT_PATTERNS:
         if re.search(rx, low):
-            if name == "Reading" and re.search(r"\bread\s+(my|the)\s+(messages?|mail|email|notifications?|clipboard|screen)\b", low):
-                return None
+            if name == "Reading" and _EMAIL_CONTEXT_RE.search(low):
+                continue  # email operation ("mark as read"), not a reading log
             qty, qunit = _qty_unit(low)
             if name == "Practice":
                 m = re.search(r"\bpractic\w*\s+(?:my\s+|the\s+)?([a-z]+)", low)

@@ -210,6 +210,7 @@ class ApiClient {
     onRoute?: (route: RouteInfo) => void,
     /** Extra events: {type:'status', text, speak} while working, {type:'life', kind} after a tracker change. */
     onEvent?: (event: {type: string; [key: string]: any}) => void,
+    source: 'chat' | 'voice' = 'chat',
   ): () => void {
     const xhr = new XMLHttpRequest();
     xhr.open('POST', `${getApiBase()}/api/v1/chat/stream`);
@@ -302,6 +303,7 @@ class ApiClient {
       JSON.stringify({
         conversation_id: conversationId,
         messages,
+        source,
       }),
     );
 
@@ -550,10 +552,26 @@ class ApiClient {
     return this.request<VoicePacksResponse>('/api/v1/voice/packs');
   }
 
-  updateVoiceSettings(activeVoice?: string, rate?: number): Promise<{active_voice: string; rate: number}> {
+  updateVoiceSettings(
+    activeVoice?: string,
+    rate?: number,
+    extra?: {
+      stt_provider?: 'auto' | 'groq' | 'local';
+      local_stt_model?: 'tiny.en' | 'base.en' | 'small.en';
+      tts_engine?: 'device' | 'neural';
+    },
+  ): Promise<{
+    active_voice: string;
+    rate: number;
+    stt_provider?: 'auto' | 'groq' | 'local';
+    local_stt_model?: 'tiny.en' | 'base.en' | 'small.en';
+    tts_engine?: 'device' | 'neural';
+    groq_stt_available?: boolean;
+    groq_stt_model?: string;
+  }> {
     return this.request('/api/v1/voice/settings', {
       method: 'POST',
-      body: JSON.stringify({active_voice: activeVoice, rate}),
+      body: JSON.stringify({active_voice: activeVoice, rate, ...(extra || {})}),
     });
   }
 

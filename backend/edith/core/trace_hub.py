@@ -7,8 +7,9 @@ and broadcasts incremental trace events to connected WebSocket clients.
 from __future__ import annotations
 import uuid
 from collections import deque
-from datetime import datetime
 from typing import Deque, Dict, Any, List, Optional
+
+from edith.core.timeutils import utc_now_naive
 
 
 class ReasoningTraceHub:
@@ -25,7 +26,7 @@ class ReasoningTraceHub:
         detail: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Records a trace event synchronously into the bounded ring buffer."""
-        now = datetime.utcnow()
+        now = utc_now_naive()
         entry = {
             "id": str(uuid.uuid4())[:12],
             "timestamp": now.isoformat(),

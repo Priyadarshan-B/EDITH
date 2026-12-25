@@ -254,3 +254,84 @@ def test_backup_and_migrations(tmp_path, monkeypatch):
 def test_money_formatting():
     assert P.fmt_money(1234567) == "₹12,34,567"
     assert P.fmt_money(5000) == "₹5,000"
+
+
+def test_voice_task_polish_confirm_and_update(tmp_path, monkeypatch):
+    from edith.life.task_polish import polish_task_title
+
+    assert polish_task_title("uh i need to submitt the the asignment please") == "Submit the assignment"
+    assert polish_task_title("um finsh repot and send emial") == "Finish report and send email"
+
+    async def flow():
+        # 1. Voice add -> polished + asks confirmation before creating
+        r1 = await A.handle("add task uh submitt the asignment high priority", "vt1", source="voice")
+        assert r1 and r1["kind"] == "confirm"
+        assert "Submit the assignment" in r1["reply"]
+        assert await S.list_tasks("pending", 10) == []
+
+        # 2. Voice correction before confirm -> re-polished + asks again
+        r2 = await A.handle("change it to submitt final proect repot", "vt1", source="voice")
+        assert r2 and r2["kind"] == "confirm"
+        assert "Submit final project report" in r2["reply"]
+        assert await S.list_tasks("pending", 10) == []
+
+        # 3. Confirm yes -> task saved
+        r3 = await A.handle("yes", "vt1", source="voice")
+        assert r3 and r3["kind"] == "task"
+        tasks = await S.list_tasks("pending", 10)
+        assert len(tasks) == 1
+        assert tasks[0]["title"] == "Submit final project report"
+        assert tasks[0]["priority"] == "high"
+
+        # 4. Update the same task via voice (rename + priority)
+        r4 = await A.handle("update last task to review final proect", "vt1", source="voice")
+        assert r4 and "Review final project" in r4["reply"]
+        r5 = await A.handle("set priority of review final project to critical", "vt1", source="voice")
+        assert r5 and "critical" in r5["reply"].lower()
+
+        # 5. Update the same task manually via services.update_task (used by PATCH /life/tasks/{id})
+        upd = await S.update_task(tasks[0]["id"], title="Upload final project", priority="medium")
+        assert upd and upd["title"] == "Upload final project" and upd["priority"] == "medium"
+        return True
+
+    ok, _ = run_with_db(tmp_path, monkeypatch, flow)
+    assert ok
+
+
+# --------------------------------------------------------------------------- #
+# Habit parser: email-operation phrases must never become habit logs.
+# Regression for 2026-12-25: "mark emails from 23, 24 and 25th December as
+# read" matched the Reading habit (keyword "read") and logged "Reading: 23
+# pages" from the date number, so the Gmail tool was never invoked.
+# --------------------------------------------------------------------------- #
+
+READING_HABIT = [{"name": "Reading", "unit": "pages", "keywords": "read,reading,pages"}]
+
+
+@pytest.mark.parametrize(
+    "phrase",
+    [
+        "Make us mark them read, mark as read for date 23, 24 and 25th December.",
+        "Make the emails mark as read for 23, 24 and 25th December of emails.",
+        "read my emails",
+        "read my messages",
+        "mark the inbox as unread",
+        "mark notifications as read",
+    ],
+)
+def test_email_operations_are_not_habit_logs(phrase):
+    # Both the custom-habit loop (known Reading habit present, as after the
+    # original misroute auto-created it) and the built-in patterns must refuse.
+    assert P.parse_habit_log(phrase, READING_HABIT) is None
+    assert P.parse_habit_log(phrase) is None
+
+
+def test_legit_reading_log_still_parses():
+    hp = P.parse_habit_log("read 23 pages today", READING_HABIT)
+    assert hp and hp["habit"] == "Reading" and hp["amount"] == 23.0
+
+
+def test_other_habits_unaffected_by_email_guard():
+    # "reading emails" in passing must not block the Water habit from logging.
+    hp = P.parse_habit_log("drank 8 glasses of water while reading emails")
+    assert hp and hp["habit"] == "Water" and hp["amount"] == 8.0
