@@ -763,9 +763,10 @@ export const ChatAgentsScreen: React.FC<ChatAgentsScreenProps> = ({
             </Text>
             <View style={styles.quickPrompts}>
               {[
+                'Check PC status and git status',
                 'Run system hardware diagnostic',
-                'Check git status and recent changes',
                 'Summarize my active tasks',
+                'Start coding mode',
               ].map(prompt => (
                 <Pressable
                   key={prompt}

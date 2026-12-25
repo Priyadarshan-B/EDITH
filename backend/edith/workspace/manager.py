@@ -168,8 +168,10 @@ class WorkspaceManager:
             except Exception:
                 continue
 
-        os.startfile(str(target))
-        return {"opened": True, "editor": "explorer", "path": str(target)}
+        from edith.core.platform_utils import open_native
+
+        open_native(str(target))
+        return {"opened": True, "editor": "file_manager", "path": str(target)}
 
     def get_workspace_info(self, path: Optional[Path]) -> Optional[Dict[str, Any]]:
         if path is None:

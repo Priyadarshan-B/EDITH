@@ -6,6 +6,7 @@ Focus timer (Pomodoro-style sessions stored in SQLite) and optional app-usage tr
 from __future__ import annotations
 
 import asyncio
+import sys
 from datetime import datetime, timedelta
 from typing import Any, Dict, Optional
 
@@ -127,17 +128,31 @@ focus_timer = FocusTimer()
 
 def foreground_app() -> Optional[str]:
     try:
-        import psutil
-        import win32gui
-        import win32process
-        hwnd = win32gui.GetForegroundWindow()
-        if not hwnd:
+        if sys.platform == "win32":
+            import psutil
+            import win32gui
+            import win32process
+            hwnd = win32gui.GetForegroundWindow()
+            if not hwnd:
+                return None
+            _, pid = win32process.GetWindowThreadProcessId(hwnd)
+            name = psutil.Process(pid).name().lower().replace(".exe", "")
+            title = (win32gui.GetWindowText(hwnd) or "").lower()
+        elif sys.platform == "darwin":
+            import subprocess
+            name = subprocess.check_output(
+                ["osascript", "-e", 'tell application "System Events" to get name of first application process whose frontmost is true'],
+                text=True, timeout=2,
+            ).strip().lower()
+            title = ""
+        else:
+            import subprocess
+            title = subprocess.check_output(["xdotool", "getactivewindow", "getwindowname"], text=True, timeout=2).strip().lower()
+            name = title.split(" - ")[-1].strip() if title else ""
+        if not name:
             return None
-        _, pid = win32process.GetWindowThreadProcessId(hwnd)
-        name = psutil.Process(pid).name().lower().replace(".exe", "")
-        title = (win32gui.GetWindowText(hwnd) or "").lower()
         # browsers: classify by well-known site names in the tab title, store only the site word
-        if name in ("chrome", "msedge", "firefox", "brave", "opera"):
+        if name in ("chrome", "google chrome", "msedge", "firefox", "brave", "opera", "safari"):
             for site in ("youtube", "instagram", "netflix", "reddit", "twitter", "x.com", "facebook", "github",
                          "stack overflow", "chatgpt", "claude", "gmail", "linkedin", "whatsapp"):
                 if site in title:

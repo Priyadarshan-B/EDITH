@@ -13,10 +13,10 @@ import {useTraceStore} from '../src/stores/traceStore';
 import {normalizeEdithTranscript} from '../src/utils/voiceBridge';
 
 describe('EDITH React Native Core', () => {
-  it('exposes obsidian teal theme tokens', () => {
-    expect(Colors.bgBase).toBe('#080B0F');
-    expect(Colors.teal).toBe('#2DD4BF');
-    expect(Colors.cyan).toBe('#00F0FF');
+  it('exposes midnight violet theme tokens', () => {
+    expect(Colors.bgBase).toBe('#08080E');
+    expect(Colors.teal).toBe('#8B7BFF');
+    expect(Colors.cyan).toBe('#B8AEFF');
   });
 
   it('resolves API and WebSocket URLs dynamically', () => {

@@ -1,5 +1,15 @@
 [
   {
+    "id": "pat_1798178369806",
+    "prompt": "Give me a short status update on the mission.",
+    "intent_or_tool": "assistant_chat",
+    "source_mode": "offline_local",
+    "model_used": "mock-edith",
+    "learned_summary": "Protocol verified. EDITH is standing by.",
+    "confidence": 0.9,
+    "timestamp": "2026-12-25 11:29:29 AM"
+  },
+  {
     "id": "pat_1796959666202",
     "prompt": "Add a task for tdy to punch biometric in afternoon",
     "intent_or_tool": "assistant_chat",

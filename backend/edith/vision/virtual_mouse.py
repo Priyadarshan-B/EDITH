@@ -6,43 +6,43 @@ WebRTC hand tracker and executes native global Windows input via user32.SendInpu
 
 from __future__ import annotations
 import ctypes
-from ctypes import wintypes
+import sys
 import threading
 import time
 from typing import Optional, Dict, Any
 from loguru import logger
 
-INPUT_MOUSE = 0
-MOUSEEVENTF_MOVE = 0x0001
-MOUSEEVENTF_LEFTDOWN = 0x0002
-MOUSEEVENTF_LEFTUP = 0x0004
-MOUSEEVENTF_RIGHTDOWN = 0x0008
-MOUSEEVENTF_RIGHTUP = 0x0010
-MOUSEEVENTF_WHEEL = 0x0800
-MOUSEEVENTF_HWHEEL = 0x01000
-MOUSEEVENTF_ABSOLUTE = 0x8000
+if sys.platform == "win32":
+    from ctypes import wintypes
 
+    INPUT_MOUSE = 0
+    MOUSEEVENTF_MOVE = 0x0001
+    MOUSEEVENTF_LEFTDOWN = 0x0002
+    MOUSEEVENTF_LEFTUP = 0x0004
+    MOUSEEVENTF_RIGHTDOWN = 0x0008
+    MOUSEEVENTF_RIGHTUP = 0x0010
+    MOUSEEVENTF_WHEEL = 0x0800
+    MOUSEEVENTF_HWHEEL = 0x01000
+    MOUSEEVENTF_ABSOLUTE = 0x8000
 
-class MOUSEINPUT(ctypes.Structure):
-    _fields_ = [
-        ("dx", wintypes.LONG),
-        ("dy", wintypes.LONG),
-        ("mouseData", wintypes.DWORD),
-        ("dwFlags", wintypes.DWORD),
-        ("time", wintypes.DWORD),
-        ("dwExtraInfo", ctypes.POINTER(ctypes.c_ulong)),
-    ]
+    class MOUSEINPUT(ctypes.Structure):
+        _fields_ = [
+            ("dx", wintypes.LONG),
+            ("dy", wintypes.LONG),
+            ("mouseData", wintypes.DWORD),
+            ("dwFlags", wintypes.DWORD),
+            ("time", wintypes.DWORD),
+            ("dwExtraInfo", ctypes.POINTER(ctypes.c_ulong)),
+        ]
 
+    class _INPUT_UNION(ctypes.Union):
+        _fields_ = [("mi", MOUSEINPUT)]
 
-class _INPUT_UNION(ctypes.Union):
-    _fields_ = [("mi", MOUSEINPUT)]
-
-
-class INPUT(ctypes.Structure):
-    _fields_ = [
-        ("type", wintypes.DWORD),
-        ("union", _INPUT_UNION),
-    ]
+    class INPUT(ctypes.Structure):
+        _fields_ = [
+            ("type", wintypes.DWORD),
+            ("union", _INPUT_UNION),
+        ]
 
 
 class Win32MouseDriver:
@@ -121,12 +121,61 @@ class Win32MouseDriver:
             self._send(0, 0, delta_wheel, MOUSEEVENTF_HWHEEL)
 
 
+class CrossPlatformMouseDriver:
+    """macOS / Linux fallback mouse driver via pyautogui."""
+
+    def _pag(self):
+        import pyautogui
+        pyautogui.FAILSAFE = False
+        return pyautogui
+
+    def screen_size(self) -> tuple[int, int]:
+        try:
+            w, h = self._pag().size()
+            return int(w), int(h)
+        except Exception:
+            return 1920, 1080
+
+    def move_normalized(self, nx: float, ny: float):
+        w, h = self.screen_size()
+        self._pag().moveTo(int(max(0.0, min(1.0, nx)) * w), int(max(0.0, min(1.0, ny)) * h))
+
+    def move_delta(self, dx: float, dy: float, sensitivity: float = 1.25):
+        ix = int(round(dx * sensitivity))
+        iy = int(round(dy * sensitivity))
+        if ix != 0 or iy != 0:
+            self._pag().moveRel(ix, iy)
+
+    def left_down(self):
+        self._pag().mouseDown(button="left")
+
+    def left_up(self):
+        self._pag().mouseUp(button="left")
+
+    def left_click(self):
+        self._pag().click(button="left")
+
+    def double_click(self):
+        self._pag().doubleClick(button="left")
+
+    def right_click(self):
+        self._pag().click(button="right")
+
+    def scroll(self, delta_wheel: int):
+        if delta_wheel != 0:
+            self._pag().scroll(int(delta_wheel / 40) or (1 if delta_wheel > 0 else -1))
+
+    def hscroll(self, delta_wheel: int):
+        if delta_wheel != 0:
+            self._pag().hscroll(int(delta_wheel / 40) or (1 if delta_wheel > 0 else -1))
+
+
 class VirtualMouseController:
-    """State & Win32 input dispatcher for the hybrid MediaPipe JS virtual mouse."""
+    """State & cross-platform input dispatcher for the hybrid MediaPipe JS virtual mouse."""
 
     def __init__(self):
         self._lock = threading.Lock()
-        self._driver = Win32MouseDriver()
+        self._driver = Win32MouseDriver() if sys.platform == "win32" else CrossPlatformMouseDriver()
         self._enabled = False
         self._camera_index = 0
         self._sensitivity = 1.25

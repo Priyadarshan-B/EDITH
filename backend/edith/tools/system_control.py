@@ -15,6 +15,8 @@ from __future__ import annotations
 import asyncio
 import ctypes
 import re
+import subprocess
+import sys
 import time
 import urllib.parse
 import webbrowser
@@ -102,9 +104,16 @@ class SystemControlTool(BaseTool):
         if act.startswith("volume"):
             return self._volume(act, level)
         if act == "lock":
-            if not ctypes.windll.user32.LockWorkStation():
-                raise RuntimeError("Windows refused to lock the workstation")
-            return {"locked": True}, "locking your PC now"
+            if sys.platform == "win32":
+                if not ctypes.windll.user32.LockWorkStation():
+                    raise RuntimeError("Windows refused to lock the workstation")
+            elif sys.platform == "darwin":
+                subprocess.run(["pmset", "displaysleepnow"], check=True)
+            else:
+                res = subprocess.run(["loginctl", "lock-session"], capture_output=True)
+                if res.returncode != 0:
+                    subprocess.run(["xdg-screensaver", "lock"], check=True)
+            return {"locked": True}, "locking your computer now"
         if act == "screenshot":
             from PIL import ImageGrab
 
@@ -140,6 +149,10 @@ class SystemControlTool(BaseTool):
         raise ValueError(act)
 
     def _volume(self, act: str, level: Optional[int]):
+        if sys.platform == "darwin":
+            return self._volume_macos(act, level)
+        if sys.platform != "win32":
+            return self._volume_linux(act, level)
         try:
             ep = _endpoint_volume()
         except Exception as e:  # pycaw missing / no audio device: fall back to media keys
@@ -170,10 +183,54 @@ class SystemControlTool(BaseTool):
         ep.SetMasterVolumeLevelScalar(target / 100.0, None)
         return {"level": target, "previous": current}, f"volume set to {target}%"
 
+    def _volume_macos(self, act: str, level: Optional[int]):
+        out = subprocess.check_output(["osascript", "-e", "get volume settings"], text=True).strip()
+        cur_m = re.search(r"output volume:(\d+)", out)
+        mute_m = re.search(r"output muted:(true|false)", out)
+        current = int(cur_m.group(1)) if cur_m else 50
+        muted = (mute_m.group(1) == "true") if mute_m else False
+        if act == "volume_get":
+            return {"level": current, "muted": muted}, f"volume is at {current}%" + (" (muted)" if muted else "")
+        if act == "volume_mute":
+            subprocess.run(["osascript", "-e", "set volume output muted true"], check=True)
+            return {"muted": True}, "muted"
+        if act == "volume_unmute":
+            subprocess.run(["osascript", "-e", "set volume output muted false"], check=True)
+            return {"muted": False, "level": current}, f"unmuted, volume at {current}%"
+        target = (
+            max(0, min(100, int(level if level is not None else current)))
+            if act == "volume_set"
+            else max(0, min(100, current + (int(level or 10) if act == "volume_up" else -int(level or 10))))
+        )
+        subprocess.run(["osascript", "-e", f"set volume output muted false output volume {target}"], check=True)
+        return {"level": target, "previous": current}, f"volume set to {target}%"
+
+    def _volume_linux(self, act: str, level: Optional[int]):
+        if act == "volume_mute":
+            subprocess.run(["pactl", "set-sink-mute", "@DEFAULT_SINK@", "1"], check=True)
+            return {"muted": True}, "muted"
+        if act == "volume_unmute":
+            subprocess.run(["pactl", "set-sink-mute", "@DEFAULT_SINK@", "0"], check=True)
+            return {"muted": False}, "unmuted"
+        if act == "volume_set":
+            target = max(0, min(100, int(level if level is not None else 50)))
+            subprocess.run(["pactl", "set-sink-mute", "@DEFAULT_SINK@", "0"], check=False)
+            subprocess.run(["pactl", "set-sink-volume", "@DEFAULT_SINK@", f"{target}%"], check=True)
+            return {"level": target}, f"volume set to {target}%"
+        if act in ("volume_up", "volume_down"):
+            step = max(1, min(100, int(level or 10)))
+            sign = "+" if act == "volume_up" else "-"
+            subprocess.run(["pactl", "set-sink-volume", "@DEFAULT_SINK@", f"{sign}{step}%"], check=True)
+            return {"step": step}, "adjusted the volume"
+        out = subprocess.check_output(["pactl", "get-sink-volume", "@DEFAULT_SINK@"], text=True)
+        m = re.search(r"(\d+)%", out)
+        current = int(m.group(1)) if m else 50
+        return {"level": current}, f"volume is at {current}%"
+
     def _status(self):
         cpu = psutil.cpu_percent(interval=0.4)
         mem = psutil.virtual_memory()
-        disk = psutil.disk_usage(str(find_project_root().anchor or "C:\\"))
+        disk = psutil.disk_usage(str(find_project_root().anchor or ("C:\\" if sys.platform == "win32" else "/")))
         data: Dict[str, Any] = {
             "cpu_percent": cpu,
             "ram_percent": mem.percent,

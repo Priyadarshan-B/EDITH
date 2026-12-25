@@ -273,17 +273,17 @@ def _launch(cmd: List[str]) -> None:
 
 
 def _resolve_exe(app: str) -> List[str]:
+    from edith.core.platform_utils import open_app_command
+
     key = _APP_ALIASES.get(app.lower().strip(), app.strip())
-    exe = shutil.which(key) or shutil.which(key + ".cmd") or shutil.which(key + ".exe")
-    if key == "code" and not exe:
-        for cand in (Path(os.environ.get("LOCALAPPDATA", "")) / "Programs/Microsoft VS Code/bin/code.cmd",
-                     Path(r"C:\Program Files\Microsoft VS Code\bin\code.cmd")):
+    if key == "code" and sys.platform == "win32":
+        for cand in (
+            Path(os.environ.get("LOCALAPPDATA", "")) / "Programs/Microsoft VS Code/bin/code.cmd",
+            Path(r"C:\Program Files\Microsoft VS Code\bin\code.cmd"),
+        ):
             if cand.exists():
-                exe = str(cand)
-                break
-    if exe:
-        return [exe]
-    return ["cmd", "/c", "start", "", key]
+                return [str(cand)]
+    return open_app_command(key)
 
 
 async def run_step(st: Dict[str, Any]) -> str:
@@ -299,10 +299,12 @@ async def run_step(st: Dict[str, Any]) -> str:
         await loop.run_in_executor(None, _launch, cmd)
         return f"opened {st['app']}" + (f" with {Path(st['path']).name}" if st.get("path") else "")
     if a == "open_folder":
+        from edith.core.platform_utils import open_native
+
         p = Path(os.path.expandvars(str(st.get("path", ""))))
         if not p.exists():
             raise FileNotFoundError(f"folder not found: {p}")
-        await loop.run_in_executor(None, os.startfile, str(p))
+        await loop.run_in_executor(None, open_native, str(p))
         return f"opened {p}"
     if a in ("open_url", "volume", "mute", "unmute", "lock", "screenshot"):
         from edith.tools.system_control import SystemControlTool

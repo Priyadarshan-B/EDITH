@@ -418,7 +418,7 @@ async def chat_stream(
                 except Exception as e:
                     logger.warning(f"Life assistant failed: {e}")
 
-        tool_intent = None if (direct_reply or speech_full) else orchestrator.detect_tool_intent(last_user_msg.content)
+        tool_plan = [] if (direct_reply or speech_full) else orchestrator.detect_tool_plan(last_user_msg.content)
         if direct_reply:
             await trace_hub.emit(title=f"Handled locally: {direct_reply.get('kind', 'life')}", stage="tool",
                                  status="completed", detail="life tracker / modes (no LLM needed)")
@@ -433,8 +433,49 @@ async def chat_stream(
                     await ws_manager.broadcast("DATA_CHANGED", {"kind": direct_reply["kind"]})
                 except Exception:
                     pass
-        elif tool_intent:
-            tool_name, params = tool_intent
+        elif len(tool_plan) > 1:
+            step_lines: List[str] = []
+            stopped_for_auth = False
+            for idx, (tool_name, params) in enumerate(tool_plan, start=1):
+                yield f"data: {json.dumps({'type': 'status', 'text': f'Step {idx}/{len(tool_plan)}: {tool_name}...', 'speak': False})}\n\n"
+                await trace_hub.emit(
+                    title=f"Step {idx}/{len(tool_plan)}: {tool_name}",
+                    stage="tool",
+                    status="active",
+                )
+                action_res = await orchestrator.execute_or_request_authorization(tool_name, params)
+                st = action_res.get("status")
+                if st == "completed":
+                    summary = action_res.get("summary", "Action completed.")
+                    step_lines.append(f"- ✓ {summary}")
+                    await trace_hub.emit(
+                        title=f"Step {idx}/{len(tool_plan)} completed: {tool_name}",
+                        stage="tool",
+                        status="completed",
+                        detail=summary[:120],
+                    )
+                elif st == "requires_gui_authorization":
+                    await ws_manager.broadcast("ACTION_REQUIRED", action_res)
+                    step_lines.append(f"- ! `{tool_name}` requires GUI authorization (review modal on screen).")
+                    stopped_for_auth = True
+                    break
+                elif st == "requires_voice_confirmation":
+                    step_lines.append(f"- ! Waiting for voice confirmation: {action_res.get('prompt')}")
+                    stopped_for_auth = True
+                    break
+                else:
+                    step_lines.append(f"- ! {action_res.get('message', f'{tool_name} failed.')}")
+            header = (
+                f"Boss, completed {len(step_lines)} of {len(tool_plan)} steps:"
+                if not stopped_for_auth
+                else "Boss, paused automation for confirmation:"
+            )
+            multi_out = header + "\n" + "\n".join(step_lines)
+            yield f"data: {json.dumps({'type': 'token', 'content': multi_out})}\n\n"
+            collected_chunks.append(multi_out)
+
+        elif len(tool_plan) == 1:
+            tool_name, params = tool_plan[0]
             await trace_hub.emit(
                 title=f"Executing tool: {tool_name}",
                 stage="tool",

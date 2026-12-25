@@ -208,3 +208,38 @@ def test_heal_backs_up_unreadable_file(tmp_path):
     assert (backups[0] / "edith.db").exists()  # original kept, never deleted
     if db.exists():  # fresh file, if one was created, must be a valid database
         assert sqlite3.connect(db).execute("PRAGMA quick_check").fetchone()[0] == "ok"
+
+
+# --------------------------------------------------------------------------- #
+# Multi-step autonomous planning & cross-platform helpers
+# --------------------------------------------------------------------------- #
+
+def test_detect_tool_plan_single_and_multi_step():
+    from edith.core.orchestrator import orchestrator
+
+    single = orchestrator.detect_tool_plan("pc status")
+    assert len(single) == 1
+    assert single[0] == ("system_control", {"action": "status"})
+
+    multi = orchestrator.detect_tool_plan("mute volume and open vs code")
+    assert multi == [
+        ("system_control", {"action": "volume_mute"}),
+        ("launch_application", {"app_name": "vs code"}),
+    ]
+
+    chained = orchestrator.detect_tool_plan("check pc status, then take a screenshot")
+    assert chained == [
+        ("system_control", {"action": "status"}),
+        ("system_control", {"action": "screenshot"}),
+    ]
+
+    # Non-tool conversational sentence with 'and' must not trigger partial execution
+    assert orchestrator.detect_tool_plan("tell me a joke and a fun fact") == []
+
+
+def test_cross_platform_app_command():
+    from edith.core.platform_utils import open_app_command
+
+    cmd = open_app_command("python")
+    assert isinstance(cmd, list) and len(cmd) >= 1
+

@@ -535,7 +535,7 @@ const AppShell: React.FC = () => {
       )}
 
       <NotificationToasts
-        onOpen={(n: LifeNotification) => navigateTo('life', 'inbox')}
+        onOpen={(_n: LifeNotification) => navigateTo('life', 'inbox')}
       />
 
       {pendingAction && (

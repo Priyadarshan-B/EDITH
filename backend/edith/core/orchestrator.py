@@ -332,6 +332,35 @@ class NativeOrchestrator:
 
         return None
 
+    def detect_tool_plan(self, user_prompt: str) -> List[Tuple[str, Dict[str, Any]]]:
+        """
+        Resolve a single command or a compound multi-step command
+        (e.g. 'mute volume and open vs code' / 'check pc status, then take a screenshot')
+        into an ordered list of deterministic (tool_name, params) steps.
+        """
+        parts = [
+            p.strip(" ,;")
+            for p in re.split(
+                r"\s*(?:,\s*then\s+|\s+and\s+then\s+|;\s*|\bthen\b|\band\b)\s*",
+                user_prompt.strip(),
+                flags=re.IGNORECASE,
+            )
+            if p and p.strip(" ,;")
+        ]
+        if 2 <= len(parts) <= 5:
+            plan: List[Tuple[str, Dict[str, Any]]] = []
+            for part in parts:
+                step = self.detect_tool_intent(part)
+                if not step:
+                    plan = []
+                    break
+                plan.append(step)
+            if plan:
+                return plan
+
+        single = self.detect_tool_intent(user_prompt)
+        return [single] if single else []
+
     async def execute_or_request_authorization(
         self,
         tool_name: str,
